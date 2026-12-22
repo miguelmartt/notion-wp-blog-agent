@@ -22,10 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        # 3.9 is the oldest supported version (CONTRIBUTING.md).
-        python: ["3.9", "3.12", "3.14"]
         include:
+          # The oldest supported version (CONTRIBUTING.md). GitHub has no build of it for later Ubuntus.
+          - os: ubuntu-24.04
+            python: "3.9"
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: ubuntu-latest
+            python: "3.14"
           - os: windows-latest
             python: "3.14"
     steps:
