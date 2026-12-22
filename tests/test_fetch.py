@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import requests
+from _doubles import ai_response
 
 from _env import ba
 
@@ -251,6 +252,12 @@ class DownloadTests(unittest.TestCase):
 
 
 class TextExtractionTests(unittest.TestCase):
+    def test_a_charset_that_is_not_from_the_web_is_ignored(self):
+        # punycode never ends with a big page, and it is decoded after the deadline.
+        for charset in ("punycode", "utf-7", "unicode_escape", "nope"):
+            page = FakeResponse(headers={"Content-Type": f"text/html; charset={charset}"})
+            self.assertEqual(ba._codificacion(page, bytearray()), "utf-8")
+
     def test_noise_is_removed_without_regex_backtracking(self):
         markup = "<header>h</header><p>uno</p><script>var a='</p>';</script><footer>f</footer><p>dos</p>"
         self.assertEqual(ba.html_a_texto(markup), "uno dos")
@@ -313,7 +320,7 @@ class RebindingTests(unittest.TestCase):
 class PromptMarkingTests(unittest.TestCase):
     def test_serp_text_is_marked_as_untrusted(self):
         client = mock.MagicMock()
-        client.chat.completions.create.return_value.choices = [mock.Mock(message=mock.Mock(content='{"html": "<p>x</p>"}'))]
+        client.chat.completions.create.return_value = ai_response({"html": "<p>x</p>"})
         sources = [
             {
                 "titulo": "Fuente",

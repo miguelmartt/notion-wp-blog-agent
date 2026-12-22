@@ -96,6 +96,17 @@ class TelegramTests(unittest.TestCase):
         self.assertNotIn(TELEGRAM_TOKEN, sent)
         self.assertNotIn(OPENAI_KEY, sent)
 
+    def test_a_weekly_alert_is_remembered_although_others_are_sent_meanwhile(self):
+        send = mock.Mock(return_value=True)
+        with mock.patch.object(ba, "avisar_telegram", send), mock.patch.object(ba.time, "time") as now:
+            for day, text, hours in (
+                (0, "weekly", 168), (3, "daily", 24), (3.5, "weekly", 168), (3.5, "daily", 24),
+                (4.5, "daily", 24), (8, "weekly", 168),
+            ):
+                now.return_value = 1e9 + day * 86400
+                ba.avisar_una_vez(text, horas=hours)
+        self.assertEqual([call.args[0] for call in send.call_args_list], ["weekly", "daily", "daily", "weekly"])
+
 
 class ErrorPathTests(unittest.TestCase):
     def test_notion_note_is_redacted(self):

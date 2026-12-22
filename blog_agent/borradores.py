@@ -51,17 +51,25 @@ def guardar(page_id, trabajo):
         return False
 
 
-def recuperar(page_id, firma_actual):
-    """El trabajo guardado de ese mismo encargo, o None.
-
-    Si ya llegó a WordPress ("final") vale siempre: generarlo otra vez dejaría dos.
-    """
+def _abrir(page_id):
+    """Lo guardado de ese artículo; vacío si no hay o no se entiende."""
     try:
         with open(_ruta(page_id, ".json"), encoding="utf-8") as f:
             trabajo = json.load(f)
-        return trabajo if trabajo["firma"] == firma_actual or "final" in trabajo else None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+        return trabajo if isinstance(trabajo, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def recuperar(page_id, firma_actual):
+    """El trabajo guardado de ese mismo encargo, o None."""
+    trabajo = _abrir(page_id)
+    return trabajo if trabajo.get("firma") == firma_actual else None
+
+
+def entregado(page_id):
+    """Lo que falta por apuntar en Notion si ese artículo ya está en WordPress, o None."""
+    return _abrir(page_id).get("final")
 
 
 def existe(page_id):

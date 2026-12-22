@@ -139,7 +139,7 @@ class NotionErrorTests(unittest.TestCase):
     def test_each_problem_says_what_to_fix(self):
         for response, expected, stops in (
             (Response(401, {}), "NOTION_TOKEN", True),
-            (Response(403, {}), "permiso", False),
+            (Response(403, {}), "permiso", True),
             (Response(404, {}), "compártela", False),
             (Response(400, {"message": "Estado is expected to be status."}), "Estado is expected to be status", False),
         ):

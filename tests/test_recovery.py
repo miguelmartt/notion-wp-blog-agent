@@ -13,7 +13,7 @@ from _env import DATA_DIR, ba
 
 class DryRunTests(ProgramTestCase):
     def test_dry_run_leaves_a_preview_and_touches_nothing_in_wordpress(self):
-        self.net.draft["titulo"] = "Dormir & soñar"
+        self.net.draft.update(titulo="Dormir & soñar", excerpt="Paz & calma")
         self.assertEqual(self.run_program("--dry-run"), 0)
         self.assertEqual([m for m, url, _ in self.net.calls if SITE in url and m not in ("GET", "HEAD")], [])
         self.assertEqual(self.net.status(), "Revisar")
@@ -23,6 +23,7 @@ class DryRunTests(ProgramTestCase):
         self.assertIn(str(preview), self.net.note())
         page = preview.read_text(encoding="utf-8")
         self.assertIn("<h1>Dormir &amp; soñar</h1>", page)
+        self.assertIn("<dd>Paz &amp; calma</dd>", page)
         self.assertIn("nuestro centro", page)
         self.assertIn("default-src 'none'", page)
 
@@ -46,6 +47,15 @@ class DryRunTests(ProgramTestCase):
         self.run_program("--dry-run")
         self.assertEqual(len(self.net.ai_requests), 6)
 
+    def test_regenerar_is_remembered_if_the_ai_fails(self):
+        self.run_program("--dry-run")
+        draft, self.net.draft = self.net.draft, ba.ErrorExplicado("x", detiene=True, temporal=True)
+        self.net.add_row()
+        self.run_program("--regenerar")
+        self.net.draft = {**draft, "titulo": "Nuevo"}
+        self.run_program()
+        self.assertEqual(self.net.drafts()[0]["sent"]["title"], "Nuevo")
+
     def test_a_simulated_article_does_not_use_up_the_quota(self):
         self.net.clients["client-1"]["Cupo/mes"]["number"] = 1
         self.run_program("--dry-run")
@@ -56,7 +66,7 @@ class DryRunTests(ProgramTestCase):
 
 class UploadTests(ProgramTestCase):
     def test_wordpress_down_at_upload_keeps_the_paid_draft_for_the_next_run(self):
-        self.net.break_("POST", "/wp/v2/posts", 503, 503)
+        self.net.break_("POST", "/wp/v2/posts", 503)
         self.assertEqual(self.run_program(), 1)
         self.assertEqual(self.net.status(), "Pendiente")
         self.assertEqual(self.saved(), {".json": 1})
@@ -65,10 +75,15 @@ class UploadTests(ProgramTestCase):
         self.assertEqual(len(self.net.drafts()), 1)
         self.assertEqual(self.net.status(), "Generado")
 
-    def test_a_blip_is_retried_in_the_same_run(self):
-        self.net.break_("POST", "/wp/v2/posts", 503)
+    def test_a_slow_wordpress_never_gets_the_draft_twice(self):
+        self.net.break_("POST", "/wp/v2/posts", requests.ReadTimeout("60 s"))
+        self.assertEqual(self.run_program(), 1)
+        (sent,) = [body for method, url, body in self.net.calls if method == "POST" and url.endswith("/wp/v2/posts")]
+        self.net._write("posts", sent)  # WordPress finishes once nobody is waiting
+        self.net.posts[-1]["status"] = "publish"  # and somebody publishes it
         self.assertEqual(self.run_program(), 0)
-        self.assertEqual(len(self.net.drafts()), 1)
+        self.assertEqual(len(self.net.posts), 2)
+        self.assertEqual(self.net.status(), "Generado")
 
     def test_a_draft_created_without_confirmation_is_found_instead_of_repeated(self):
         self.net.break_("POST", "/wp/v2/posts", "created, then cut")
@@ -83,7 +98,8 @@ class UploadTests(ProgramTestCase):
             self.assertEqual(self.run_program(), 1)
         self.assertEqual(self.net.status(), "Pendiente")
         self.assertEqual(self.run_program(), 0)
-        self.assertEqual(len(self.net.drafts()), 1)
+        (post,) = self.net.drafts()
+        self.assertEqual(post["meta"]["_yoast_wpseo_title"], self.net.draft["meta_titulo"])
         self.assertEqual(len(self.net.ai_requests), 2)
 
     def test_a_created_answer_mixed_with_php_warnings_is_not_repeated(self):
@@ -161,7 +177,6 @@ class NotionTests(ProgramTestCase):
         self.assertEqual(len(self.net.telegram), 1)
 
     def test_a_blip_reading_the_queue_is_retried(self):
-        # The three crashes seen in production: 500 and 502 from Notion, once each.
         self.net.break_("POST", "/databases/", 502, requests.ConnectionError("reset"))
         self.assertEqual(self.run_program(), 0)
         self.assertEqual(self.net.status(), "Generado")
@@ -202,6 +217,12 @@ class AiFailureTests(ProgramTestCase):
         self.assertEqual(self.net.status("page-1"), "Revisar")
         self.assertEqual(self.net.telegram[0], "Revisar: Dormir\n\nbloqueado.")
         self.assertEqual(self.net.status("page-2"), "Generado")
+
+    def test_an_unexpected_error_in_the_editor_does_not_lose_the_paid_article(self):
+        self.net.review = [ValueError("x"), {"ok": True, "html_corregido": None, "nota": ""}]
+        self.assertEqual(self.run_program(), 0)
+        self.assertEqual(self.net.status("page-1"), "Revisar")
+        self.assertEqual(len(self.net.drafts()), 2)
 
     def test_an_unexpected_error_only_shows_its_type(self):
         self.net.draft = [ValueError("https://x.example/?token=SuperSecret1"), dict(self.net.draft)]
@@ -273,8 +294,9 @@ class RetryTests(unittest.TestCase):
     def test_client_errors_and_tls_failures_are_final(self):
         self.assertEqual(self.ask([Response(404)], repetible=True).status_code, 404)
         with self.assertRaises(requests.exceptions.SSLError):
-            self.ask([requests.exceptions.SSLError("x")], repetible=True)
+            self.ask([requests.exceptions.SSLError("[SSL: CERTIFICATE_VERIFY_FAILED]")], repetible=True)
         self.assertEqual(self.fake.call_count, 1)
+        self.assertEqual(self.ask([requests.exceptions.SSLError("EOF"), Response(200)], repetible=True).status_code, 200)
 
     def test_it_waits_what_the_server_asks_for(self):
         in_40_s = ba.datetime.now(ba.timezone.utc) + ba.timedelta(seconds=40)

@@ -46,7 +46,9 @@ def _pedir(metodo, ruta, **opciones):
     if r.status_code == 401:
         raise ErrorExplicado("Notion no acepta NOTION_TOKEN: revísalo en .env", detiene=True)
     if r.status_code == 403:
-        raise ErrorExplicado("La integración de Notion no tiene permiso para esto (¿es de solo lectura?)")
+        raise ErrorExplicado(
+            "La integración de Notion no tiene permiso para esto (¿es de solo lectura?)", detiene=True, temporal=True
+        )
     if r.status_code == 404:
         raise ErrorExplicado("Notion no encuentra la página o la base: compártela con la integración")
     if r.status_code == 400:
@@ -92,20 +94,25 @@ def _con_enlaces(rich_text):
 
 
 def _valor(props, nombre, tipo, base):
-    """Valor de una propiedad, con un error que se entiende si falta o es de otro tipo."""
+    """Valor de una propiedad. Si falta o es de otro tipo les pasa a todas las filas: se para ahí."""
     if nombre not in props:
-        raise ErrorExplicado(f"Falta la propiedad «{nombre}» en la base {base} de Notion (docs/NOTION_SETUP.md)")
-    if tipo not in props[nombre]:
-        raise ErrorExplicado(f"La propiedad «{nombre}» de la base {base} de Notion tiene que ser de tipo {tipo}")
-    return props[nombre][tipo]
+        motivo = f"Falta la propiedad «{nombre}» en la base {base} de Notion (docs/NOTION_SETUP.md)"
+    elif tipo not in props[nombre]:
+        motivo = f"La propiedad «{nombre}» de la base {base} de Notion tiene que ser de tipo {tipo}"
+    else:
+        return props[nombre][tipo]
+    raise ErrorExplicado(motivo, detiene=True, temporal=True)
 
 
 def notion_get_pending_articles():
-    """Artículos con Estado = Pendiente, del más antiguo al más nuevo."""
+    """Artículos con Estado = Pendiente: primero el que lleva más tiempo sin tocarse.
+
+    Al fallar uno se cambia su fila, así que pasa al final y no atasca a los demás.
+    """
     return list(
         _consultar(
             {"property": "Estado", "select": {"equals": PENDIENTE}},
-            orden=[{"timestamp": "created_time", "direction": "ascending"}],
+            orden=[{"timestamp": t, "direction": "ascending"} for t in ("last_edited_time", "created_time")],
         )
     )
 
@@ -116,7 +123,7 @@ def notion_get_articulo(referencia):
     props = fila.get("properties") or {}
     if "Keyword" not in props or "Estado" not in props:
         raise ErrorExplicado("Esa página de Notion no es una fila de la base de artículos")
-    estado = _estado(props)
+    estado = notion_estado(fila)
     if estado not in (PENDIENTE, REVISAR) or (props.get("Enlace al borrador") or {}).get("url"):
         raise ErrorExplicado(
             f"Ese artículo ya tiene borrador o está en marcha (Estado: {estado or 'vacío'}). "
@@ -157,7 +164,14 @@ def notion_get_page(page_id):
 def _lineas(bloque_id, sangria="", nivel=1):
     params = {"page_size": 100}
     while True:
-        datos = _pedir("get", f"/blocks/{bloque_id}/children", params=dict(params))
+        try:
+            datos = _pedir("get", f"/blocks/{bloque_id}/children", params=dict(params))
+        except ErrorExplicado as e:
+            if nivel == 1 or e.detiene or e.temporal:
+                raise
+            # Un bloque sincronizado con una página que no está compartida, por ejemplo.
+            log.warning("Sigo sin una parte de la guía de estilo: %s.", e)
+            return
         for bloque in datos["results"]:
             tipo = bloque["type"]
             contenido = bloque.get(tipo) or {}
@@ -185,18 +199,24 @@ def notion_update_article(page_id, estado, enlace=None, nota=None):
     if enlace:
         properties["Enlace al borrador"] = {"url": enlace}
     if nota is not None:
-        properties["Nota"] = {"rich_text": [{"text": {"content": redactar_secretos(nota)[:2000]}}]}
+        # Notion admite 2000 caracteres y cuenta cada emoji como dos.
+        properties["Nota"] = {"rich_text": [{"text": {"content": redactar_secretos(nota)[:1900]}}]}
     _pedir("patch", f"/pages/{page_id}", json={"properties": properties})
 
 
 def notion_article_fields(article):
     props = article["properties"]
     cliente_rel = _valor(props, "Cliente", "relation", "Artículos")
+    for nombre in ("Enlace al borrador", "Nota"):  # se escriben al final: mejor saberlo antes de pagar
+        _valor(props, nombre, COLUMNAS_ARTICULOS[nombre], "Artículos")
+    enfoque = props.get("Enfoque") or {}
+    if "rich_text" not in enfoque:
+        log.warning("Escribo sin enfoque: la columna «Enfoque» falta o no es de tipo rich_text.")
     return {
         "id": article["id"],
         "articulo": _plano(_valor(props, "Artículo", "title", "Artículos")).strip(),
         "keyword": _plano(_valor(props, "Keyword", "rich_text", "Artículos")).strip(),
-        "enfoque": _plano(_valor(props, "Enfoque", "rich_text", "Artículos")).strip(),
+        "enfoque": _plano(enfoque.get("rich_text")).strip(),
         "cliente_id": cliente_rel[0]["id"] if cliente_rel else None,
     }
 
@@ -223,15 +243,14 @@ def notion_client_fields(page_id):
     }
 
 
-def _estado(props):
-    return ((props.get("Estado") or {}).get("select") or {}).get("name", "")
+def notion_estado(fila):
+    return (((fila.get("properties") or {}).get("Estado") or {}).get("select") or {}).get("name", "")
 
 
 def _ocupa_cupo(fila):
     """Cuenta lo que tiene borrador o está en ello, no los intentos que no llegaron."""
-    props = fila.get("properties") or {}
-    estado = _estado(props)
-    con_borrador = bool((props.get("Enlace al borrador") or {}).get("url"))
+    estado = notion_estado(fila)
+    con_borrador = bool(((fila.get("properties") or {}).get("Enlace al borrador") or {}).get("url"))
     return estado not in ("", PENDIENTE) and (estado != REVISAR or con_borrador)
 
 

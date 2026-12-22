@@ -189,8 +189,7 @@ class Internet:
                 found = [{"id": i, "properties": p} for i, p in self.clients.items()]
             else:
                 found = [r for r in self.rows.values() if self._matches(r, body.get("filter"))]
-                if body.get("sorts"):
-                    found.sort(key=lambda r: r["created_time"])
+                found.sort(key=lambda r: [r[s["timestamp"]] for s in body.get("sorts", [])])
             start = int(body.get("start_cursor", 0))
             page, end = found[start : start + body["page_size"]], start + body["page_size"]
             return Response(data={"results": page, "has_more": end < len(found), "next_cursor": str(end)})

@@ -128,10 +128,10 @@ def _redactar(datos, cliente, web):
         )
         try:
             revision = ia.revisar_borrador(draft, guia, keyword, **encargo)
-        except ErrorExplicado as e:
+        except Exception as e:
             # El artículo ya está escrito y pagado: se entrega sin corregir, y se dice.
-            log.warning("La segunda pasada ha fallado: %s", e)
-            revision = {"fallo": str(e)}
+            log.warning("La segunda pasada ha fallado: %s", _motivo(e), exc_info=_traza(e))
+            revision = {"fallo": _motivo(e)}
     finally:
         costes.apuntar(url, datos["id"], gasto)
     return {
@@ -247,21 +247,20 @@ def _entregar(trabajo, borrador, datos, url, auth, web, apuntes):
         )
         return None
 
-    slug = trabajo.get("slug")
-    if slug:  # una subida anterior se cortó sin respuesta: puede que llegara a crearse
-        previo = wordpress.wp_buscar_borrador(url, auth, slug, borrador["titulo"])
-        if previo:
-            return f"{url}/wp-admin/post.php?post={previo['id']}&action=edit"
-    try:
-        borrador["slug"] = wordpress.wp_unique_slug(url, borrador["slug"], auth)
-    except ErrorExplicado as e:
-        if e.temporal:
-            raise
-        log.warning("No pude comprobar el slug, lo resuelve WordPress: %s", e)
-    trabajo["slug"] = borrador["slug"]
-    borradores.guardar(datos["id"], trabajo)
     cat_id, tag_ids, author_id = _clasificar(borrador, url, auth, web, apuntes)
-    enlace, meta_ok = wordpress.wp_publish_draft(url, auth, borrador, cat_id, tag_ids, author_id)
+    # Con slug apuntado, una subida anterior se cortó: puede que llegara a crearlo.
+    entrega = trabajo.get("slug") and wordpress.wp_retomar_borrador(url, auth, trabajo["slug"], borrador)
+    if not entrega:
+        try:
+            borrador["slug"] = wordpress.wp_unique_slug(url, borrador["slug"], auth)
+        except ErrorExplicado as e:
+            if e.temporal:
+                raise
+            log.warning("No pude comprobar el slug, lo resuelve WordPress: %s", e)
+        trabajo["slug"] = borrador["slug"]
+        borradores.guardar(datos["id"], trabajo)
+        entrega = wordpress.wp_publish_draft(url, auth, borrador, cat_id, tag_ids, author_id)
+    enlace, meta_ok = entrega
     if not meta_ok:
         apuntes.append(
             f"Meta Yoast no guardado, ponlo a mano. Título: {borrador['meta_titulo']} | "
@@ -270,13 +269,21 @@ def _entregar(trabajo, borrador, datos, url, auth, web, apuntes):
     return enlace
 
 
-def _informar(datos, url, final):
-    notion.notion_update_article(datos["id"], final["estado"], final["enlace"], final["nota"])
-    if final["enlace"]:
-        borradores.borrar(datos["id"])
-    telegram.avisar_telegram(
-        f"{final['estado']}: {final['titulo']}\n{final['enlace'] or url}\n\n{final['nota']}"
-    )
+def _informar(page_id, final):
+    """Lo apunta en Notion y avisa. Si Notion falla, que al menos se sepa dónde está el borrador."""
+    enlace = final["enlace"]
+    try:
+        notion.notion_update_article(page_id, final["estado"], enlace, final["nota"])
+    except Exception as e:
+        if not enlace:
+            raise
+        raise ErrorExplicado(
+            f"El borrador ya está en WordPress ({enlace}), pero no puedo apuntarlo en Notion. {_motivo(e)}",
+            detiene=getattr(e, "detiene", False), temporal=True,
+        ) from e
+    if enlace:
+        borradores.borrar(page_id)
+    telegram.avisar_telegram(f"{final['estado']}: {final['titulo']}\n{enlace or final['web']}\n\n{final['nota']}")
 
 
 def _terminar(trabajo, datos, cliente, auth, web):
@@ -293,22 +300,27 @@ def _terminar(trabajo, datos, cliente, auth, web):
         "enlace": enlace,
         "nota": "\n".join(nota + apuntes),
         "titulo": borrador["titulo"],
+        "web": url,
     }
     if enlace:
         borradores.guardar(datos["id"], {**trabajo, "final": final})
-    _informar(datos, url, final)
+    _informar(datos["id"], final)
 
 
 def procesar_articulo(article_raw, wp_creds, regenerar=False):
     """Genera un artículo y lo deja en WordPress como borrador. `regenerar` ignora lo guardado."""
     datos = notion.notion_article_fields(article_raw)
+    entregado = None if regenerar else borradores.entregado(datos["id"])
+    if entregado:  # se subió, pero no se pudo apuntar: generarlo otra vez dejaría dos
+        log.info("%s ya está en WordPress: solo falta decirlo.", datos["id"])
+        _informar(datos["id"], entregado)
+        return
     try:
         cliente, auth = _preparar(datos, wp_creds)
     except _Apartar as e:
         log.warning("%s: %s", datos["id"], e)
         _a_revisar(article_raw, f"{e}.")
         return
-    url = cliente["wp_url"]
 
     # "En curso" ANTES de gastar en Serper y en IA: si algo revienta a mitad,
     # el cron no lo vuelve a coger cada hora (borradores duplicados).
@@ -319,10 +331,10 @@ def procesar_articulo(article_raw, wp_creds, regenerar=False):
     guardado = trabajo is not None
     if guardado:
         log.info("Sigo con lo generado el %s: no se vuelve a pagar.", trabajo["fecha"])
-        if "final" in trabajo:  # ya está en WordPress: solo faltaba decirlo
-            _informar(datos, url, trabajo["final"])
-            return
-    web = _leer_web(url, auth, datos["keyword"])
+    else:
+        # Lo que haya es de otro encargo, o se ha pedido rehacerlo: que no vuelva si esto se corta.
+        borradores.borrar(datos["id"])
+    web = _leer_web(cliente["wp_url"], auth, datos["keyword"])
     if not guardado:
         trabajo = {**_redactar(datos, cliente, web), "firma": firma}
         guardado = borradores.guardar(datos["id"], trabajo)
@@ -339,27 +351,38 @@ def _motivo(e):
     return str(e) if isinstance(e, ErrorExplicado) else f"Error: {type(e).__name__}. Detalle en el log del servidor"
 
 
-def _marcar(fila, estado, nota):
+def _traza(e):
+    """Lo que va detrás en el log: nada si el mensaje ya lo cuenta todo."""
+    return None if isinstance(e, ErrorExplicado) and not e.__cause__ else e
+
+
+def _marcar(fila, estado, nota=None):
+    """Cambia la fila en Notion. False si no se ha podido: no es motivo para parar."""
     try:
         notion.notion_update_article(fila["id"], estado, nota=nota)
+        return True
     except Exception as e:
-        log.warning("No pude marcar %s en Notion (%s).", estado, type(e).__name__)
+        log.warning("No pude marcar %s en Notion: %s.", estado, _motivo(e))
+        return False
 
 
 def _a_revisar(fila, nota):
-    _marcar(fila, notion.REVISAR, nota)
-    telegram.avisar_telegram(f"{notion.REVISAR}: {notion.notion_titulo(fila)}\n\n{nota}")
+    # Si la fila no se deja marcar, volverá en cada ejecución: con un aviso al día basta.
+    avisar = telegram.avisar_telegram if _marcar(fila, notion.REVISAR, nota) else telegram.avisar_una_vez
+    avisar(f"{notion.REVISAR}: {notion.notion_titulo(fila)}\n\n{nota}")
 
 
 def _apuntar_fallo(fila, e):
     """Deja el fallo en el log, en Notion y en Telegram."""
-    motivo = _motivo(e)
-    explicado = isinstance(e, ErrorExplicado)
-    log.error("Error en %s: %s", fila["id"], motivo, exc_info=None if explicado and not e.__cause__ else e)
-    if explicado and e.temporal:
+    motivo, temporal = _motivo(e), getattr(e, "temporal", False)
+    log.error("Error en %s: %s", fila["id"], motivo, exc_info=_traza(e))
+    # Una fila en Revisar solo llega aquí a mano (--articulo): el cron no tiene que cogerla.
+    if temporal and notion.notion_estado(fila) != notion.REVISAR:
         nota = f"{motivo}. Lo intento otra vez en la próxima ejecución."
         _marcar(fila, notion.PENDIENTE, nota)
-        telegram.avisar_una_vez(f"No he podido generar un artículo. {nota}")
+        telegram.avisar_una_vez(f"No he podido terminar un artículo. {nota}")
+    elif temporal or getattr(e, "detiene", False):
+        _a_revisar(fila, f"{motivo}. Para intentarlo otra vez, ponlo en Pendiente.")
     else:
         _a_revisar(fila, f"{motivo}.")
 
@@ -369,7 +392,7 @@ def _rescatar_atascados():
     for fila in notion.notion_get_atascados():
         if borradores.existe(fila["id"]):
             log.warning("%s se quedó a medias: lo retomo desde lo guardado.", fila["id"])
-            notion.notion_update_article(fila["id"], notion.PENDIENTE)
+            _marcar(fila, notion.PENDIENTE)
             continue
         nota = (
             "La ejecución que lo estaba generando se cortó a mitad. Mira si dejó un borrador en WordPress "
@@ -409,17 +432,20 @@ def procesar(articulo=None, limite=None, regenerar=False):
             pendientes = [notion.notion_get_articulo(articulo)]
         else:
             _rescatar_atascados()
-            pendientes = notion.notion_get_pending_articles()[:limite]
+            pendientes = notion.notion_get_pending_articles()
     except Exception as e:
         motivo = _motivo(e)
-        log.error("No puedo leer los artículos: %s", motivo, exc_info=None if isinstance(e, ErrorExplicado) else e)
+        log.error("No puedo leer los artículos: %s", motivo, exc_info=_traza(e))
         if not articulo:  # a mano ya se ve en pantalla
             telegram.avisar_una_vez(f"El agente no puede leer los artículos de Notion: {motivo}")
         return False
     if not pendientes:
         log.info("Sin artículos pendientes.")
-    todo_bien = True
+    todo_bien, hechos = True, 0
     for article_raw in pendientes:
+        if hechos == limite:
+            break
+        antes = costes.actual
         try:
             procesar_articulo(article_raw, wp_creds, regenerar)
         except Exception as e:
@@ -428,4 +454,7 @@ def procesar(articulo=None, limite=None, regenerar=False):
             if getattr(e, "detiene", False):
                 log.error("No es cosa del artículo: dejo los demás para la próxima ejecución.")
                 break
+            if getattr(e, "temporal", False) and costes.actual is antes:
+                continue  # no ha llegado a gastar: con --limite 1 y una web caída, los demás no se quedan esperando
+        hechos += 1
     return todo_bien

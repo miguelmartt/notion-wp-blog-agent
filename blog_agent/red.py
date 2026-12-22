@@ -7,7 +7,8 @@ Qué se repite:
 - 5xx, 409 o corte a medias: solo si repetir es inofensivo. En un alta no se sabe si
   llegó a crearse, así que decide quien llama (ver wordpress.wp_publish_draft).
 
-Las páginas de la SERP no pasan por aquí: tienen su propia descarga, con topes.
+Las páginas de la SERP no pasan por aquí: tienen su propia descarga, con topes. La IA
+tampoco (ver proveedores._llamar), pero espera igual.
 """
 
 import time
@@ -42,7 +43,7 @@ def _espera_pedida(respuesta):
     if valor is None:
         try:
             valor = respuesta.json()["parameters"]["retry_after"]
-        except (ValueError, KeyError, TypeError):
+        except Exception:  # lo normal: no lo dice
             return None
     try:
         return max(0, int(valor))
@@ -57,6 +58,26 @@ def _espera_pedida(respuesta):
     return max(0, int((fecha - datetime.now(timezone.utc)).total_seconds()) + 1)
 
 
+def esperar(servicio, motivo, intento, respuesta=None):
+    """Espera antes de repetir. False si hay que dejarlo: ya van todos, o pide demasiado."""
+    if intento == len(ESPERAS):
+        return False
+    segundos = None if respuesta is None else _espera_pedida(respuesta)
+    if segundos is None:
+        segundos = ESPERAS[intento]
+    elif segundos > ESPERA_MAXIMA:
+        log.warning("%s pide esperar %s s: lo dejo.", servicio, segundos)
+        return False
+    log.warning("%s: %s. Reintento %s de %s en %s s.", servicio, motivo, intento + 1, len(ESPERAS), segundos)
+    time.sleep(segundos)
+    return True
+
+
+def _certificado_malo(error):
+    """Repetir no lo arregla. Los demás fallos de TLS son cortes como otro cualquiera."""
+    return isinstance(error, requests.exceptions.SSLError) and "CERTIFICATE_VERIFY_FAILED" in str(error)
+
+
 def pedir(metodo, url, *, repetible, **opciones):
     """requests.<metodo>(url, ...) con reintentos. Devuelve la última respuesta.
 
@@ -64,39 +85,29 @@ def pedir(metodo, url, *, repetible, **opciones):
     un valor). Con False solo se reintenta lo que seguro que no se ha procesado.
     """
     servicio = url.split("/")[2]  # el resto puede llevar tokens (Telegram) o ids
-    for intento in range(len(ESPERAS) + 1):
-        ultimo = intento == len(ESPERAS)
-        espera = None if ultimo else ESPERAS[intento]
+    intento = 0
+    while True:
         try:
             respuesta = getattr(requests, metodo)(url, **opciones)
-        except requests.exceptions.SSLError:
-            raise  # certificado o TLS: repetir no lo arregla
         except CORTES as e:
-            if ultimo or not (repetible or _no_salio(e)):
+            repetir = not _certificado_malo(e) and (repetible or _no_salio(e))
+            if not (repetir and esperar(servicio, type(e).__name__, intento)):
                 raise
-            motivo = type(e).__name__
         else:
             codigo = respuesta.status_code
-            if ultimo or not (codigo == 429 or (repetible and codigo in TEMPORALES)):
+            repetir = codigo == 429 or (repetible and codigo in TEMPORALES)
+            if not (repetir and esperar(servicio, codigo, intento, respuesta)):
                 return respuesta
-            pedida = _espera_pedida(respuesta)
-            if pedida is not None:
-                if pedida > ESPERA_MAXIMA:
-                    log.warning("%s pide esperar %s s: lo dejo.", servicio, pedida)
-                    return respuesta
-                espera = pedida
-            motivo = codigo
-        log.warning("%s: %s. Reintento %s de %s en %s s.", servicio, motivo, intento + 1, len(ESPERAS), espera)
-        time.sleep(espera)
+        intento += 1
 
 
 def pedir_o_explicar(quien, metodo, url, **opciones):
     """Como `pedir`, pero si el servicio no responde lanza un ErrorExplicado temporal."""
     try:
         respuesta = pedir(metodo, url, **opciones)
-    except requests.exceptions.SSLError:
-        raise ErrorExplicado(f"El certificado https de {quien} no es válido") from None
     except CORTES as e:
+        if _certificado_malo(e):
+            raise ErrorExplicado(f"El certificado https de {quien} no es válido") from None
         raise ErrorExplicado(f"{quien} no responde ({type(e).__name__})", temporal=True) from None
     if respuesta.status_code == 429 or respuesta.status_code in TEMPORALES:
         raise ErrorExplicado(f"{quien} no responde bien ahora ({respuesta.status_code})", temporal=True)
