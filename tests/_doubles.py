@@ -197,6 +197,9 @@ class Internet:
             return Response(data={"results": self.blocks.get(item, []), "has_more": False})
         if kind == "pages" and method == "PATCH":
             row = self.rows[item]
+            for name in body["properties"]:
+                if name not in row["properties"]:
+                    return Response(400, {"message": f"{name} is not a property that exists."})
             for name, value in body["properties"].items():
                 for t in value.get("rich_text", []):
                     t["plain_text"] = t["text"]["content"]

@@ -41,7 +41,9 @@ class OrderTests(unittest.TestCase):
     def test_bad_arguments(self):
         for argv in (["publicar"], ["--limite", "0"], ["--limite", "x"], ["--nada"], ["--articulo", ""]):
             with self.subTest(argv=argv):
-                self.assertEqual(run(*argv)[0], 2)
+                code, _, err = run(*argv)
+                self.assertEqual(code, 2)
+                self.assertIn("usage:", err)  # refused right there, and not later on for lack of settings
 
     def test_version_and_help(self):
         self.assertIn(ba.__version__, run("--version")[1])
@@ -113,6 +115,14 @@ class ConfigurationTests(unittest.TestCase):
                     mock.patch.object(ba, "avisos", []):
                 self.assertEqual(ba._mapa_autores(), {})
                 self.assertEqual(len(ba.avisos), 1)
+        with mock.patch.dict(os.environ, AUTHOR_MAP_JSON='{"a.example": 2026, "b.example": null}'):
+            self.assertEqual(ba._mapa_autores(), {"a.example": "2026"})
+
+    def test_half_of_telegram_is_a_warning_and_not_a_reason_to_stop(self):
+        result = run_process("comprobar", TELEGRAM_BOT_TOKEN="123456789:AAH-x")  # nothing else is set, so no connections
+        self.assertIn("AVISO  Con TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID a solas no puedo avisar", result.stdout)
+        self.assertIn("Sin Telegram", result.stdout)
+        self.assertNotIn("Falta TELEGRAM", result.stdout)
 
     def test_everything_missing_is_told_at_once_with_exit_code_2(self):
         result = run_process(WP_CREDENTIALS_FILE="missing.json", AI_MAX_TOKENS="lots", AI_EFFORT="huge")

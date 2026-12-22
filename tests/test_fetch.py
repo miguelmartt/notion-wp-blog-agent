@@ -253,7 +253,7 @@ class DownloadTests(unittest.TestCase):
 
 class TextExtractionTests(unittest.TestCase):
     def test_a_charset_that_is_not_from_the_web_is_ignored(self):
-        # punycode never ends with a big page, and it is decoded after the deadline.
+        # punycode takes minutes with a big page, and it is decoded after the deadline.
         for charset in ("punycode", "utf-7", "unicode_escape", "nope"):
             page = FakeResponse(headers={"Content-Type": f"text/html; charset={charset}"})
             self.assertEqual(ba._codificacion(page, bytearray()), "utf-8")
