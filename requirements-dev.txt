@@ -1,0 +1,3 @@
+# To work on the project: every provider (its tests are skipped without the library) and the linter.
+-r requirements-anthropic.txt
+ruff==0.17.6
