@@ -25,4 +25,4 @@ Módulos por responsabilidad:
 Se lanza con `python blog_automation.py`, como siempre.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
