@@ -1,8 +1,16 @@
 # Contributing
 
-PRs welcome. Keep it sanitized (no real hosts, tokens, IDs or client content) and bilingual (EN + ES README).
+PRs welcome. Keep them clean (no real hosts, tokens, ids or client content) and the docs in both languages: each `docs/X.md` has its `docs/X.es.md`.
 
-- Python 3.9+ (production runs 3.9: no newer syntax or stdlib APIs), `pip install -r requirements.txt`. No new dependencies without a good reason.
-- Run tests: `python -m pytest tests/ -q` or `python -m unittest discover -s tests` (no credentials, network mocked; the `flock` tests only run on Linux/macOS).
-- Anything that reaches WordPress goes through `sanear_borrador`; anything downloaded goes through `validar_url_publica`. Add a test with the payload when you touch either.
-- Test end-to-end with `DRY_RUN=true` before touching WordPress.
+```bash
+pip install -r requirements-dev.txt
+python -m unittest discover -s tests
+ruff check .
+```
+
+- **Python 3.9 or later.** The CI runs 3.9, 3.12 and 3.14: no newer syntax or standard library.
+- **No network or credentials in the tests.** `tests/_env.py` blocks both, and `tests/_doubles.py` has stand-ins for Notion, WordPress, Google, the AI and Telegram that remember what they are sent. To see a run from start to finish, `python blog_automation.py demo`.
+- **What reaches WordPress goes through `sanear_borrador`,** what is downloaded from Google goes through `validar_url_publica`, and what people read is an `ErrorExplicado` or the type of the error. If you touch any of the three, add a test with the payload.
+- **The agent never publishes** and `DRY_RUN` is on by default. That's not up for discussion.
+- **Dependencies:** only those that are worth it, with an exact version published at least 14 days ago. Dependabot's pull requests are a heads-up: the update goes in a normal commit.
+- The code, its comments and what the program says are in Spanish; the tests, the commits and the changelog, in English.

@@ -4,77 +4,145 @@
 
 **🌐 English** · [Español](README.es.md)
 
-AI-assisted Notion → WordPress blog agent: Google SERP research, per-client style guides and human-in-the-loop drafts via Telegram.
+AI-assisted Notion → WordPress blog agent: Google research, a style guide per client and drafts that a person reviews.
 
-You write the keyword + angle in **Notion** (seconds per article). A cron job on your VPS researches the top Google results, writes the article with **AI** in two passes (writer + editor), uploads it to **WordPress as a draft** (SEO title, meta, slug, excerpt, tags, category, internal + conversion links), and pings you on **Telegram** with a direct edit link. You review for 2 minutes, add the photo, publish when ready.
+You add a row in **Notion** with the client, the keyword and the angle. A cron job reads the top Google results, writes the article with **AI** in two passes (writer and editor), leaves it in **WordPress as a draft** (SEO title and description, slug, excerpt, category, tags, internal links) and pings you on **Telegram** with the link to edit it. You review it, add the photo and publish.
 
-> **Philosophy:** the agent *drafts*, you *decide*. It never publishes. It starts safe (`DRY_RUN=true` simulates end-to-end without touching WordPress).
+> **The agent drafts, you decide.** It never publishes. And it starts safe: with `DRY_RUN=true` it writes the article but only leaves a preview on your disk.
 
-## Why this exists
+It writes in Spanish: the prompts, the Notion columns and the messages are in Spanish too.
 
-Single-pass AI posts are short, generic and literal: ~370 words, keyword stuffed, FAQ with 2-line answers, zero research. This agent fixes that:
+## See it in a minute
 
-- **SERP-grounded**: top N Google results (Serper) are downloaded, cleaned and synthesized — never copied.
-- **Per-client voice**: each website owns a full style guide (Notion page). The model follows ONLY that client's guide: tone, banned formulas, structure, internal-linking and CTA rules.
-- **Real length**: writer targets ~1150 words; editor enforces the checklist and the 1000-1400 window.
-- **WordPress-complete**: excerpt, tags (existing ones only — new suggestions go to the Notion note), category match, unique slug, related-posts box, conversion link to home, author mapping, Yoast meta with graceful fallback.
-- **Ops-safe**: monthly quota per client (fails closed), `flock` cron lock, `En curso` state so a crashed run never regenerates duplicate drafts, factual short notes (LLM prose notes hallucinate), dry-run mode.
-- **Hardened for untrusted input**: the model reads third-party pages, so its output is treated as hostile. Allowlist HTML sanitizer right before posting (`p, h2, h3, ul, ol, li, strong, em, a` — links only to the client's own `https` domain), SSRF-guarded downloads (https, public IPs only, redirects re-validated, 1.5 MB / 20 s caps), secrets redacted from logs, Notion and Telegram.
-
-Typical result: 370 → 1100-1500 words, review time 2 min + photo.
-
-## Quickstart
+No accounts, no keys and no network:
 
 ```bash
-python -m venv venv && source venv/bin/activate
+git clone https://github.com/miguelmartt/notion-wp-blog-agent.git
+cd notion-wp-blog-agent
+python3 -m venv venv && source venv/bin/activate   # Windows: python -m venv venv, then venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env   # Notion / OpenAI / Serper / Telegram
-cp wp_credentials.example.json wp_credentials.json  # one entry per site
-python blog_automation.py  # needs one Pendiente row in Notion
+python blog_automation.py demo
 ```
 
-Full setup: [`docs/NOTION_SETUP.md`](docs/NOTION_SETUP.md) · [`docs/DEPLOY_VPS.md`](docs/DEPLOY_VPS.md) · design [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · prompts [`docs/PROMPTS.md`](docs/PROMPTS.md) · costs [`docs/COSTS.md`](docs/COSTS.md) · fixes [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
+The demo runs the real program on an article for a made-up bike workshop. Only the outside answers are samples: Notion, Google, the AI, WordPress and Telegram. One of the web pages it reads hides instructions for the AI, and the sample AI falls for them on purpose. This is the note the agent leaves in Notion:
 
-## How it works (5 steps)
+```
+~1034 palabras | 3 fuentes de Google
+Revisa:
+- el HTML, que se ha saneado (etiquetas quitadas: script×1; enlaces externos, no https o sin
+  href pasados a texto: 1)
+- los enlaces: he quitado los que iban a páginas que no existen:
+  https://taller.example/cadena-bici-electrica/
+Simulación: no hay nada en WordPress. Vista previa: …/borradores/demo.html.
+Para subir este mismo texto, pon DRY_RUN=false y la fila en Pendiente.
+```
 
-1. **You brief** — new row in Notion `Artículos`: client + `Keyword` + `Enfoque`, state `Pendiente`.
-2. **Agent researches** — Serper top 3 for `keyword + enfoque`, downloads each page (https to public IPs only, size and time capped), strips scripts/nav/footer → clean text, passed to the model clearly marked as untrusted data.
-3. **Agent writes** — row → `En curso`, then writer JSON (`titulo, meta_titulo, meta_descripcion, slug, categoria_sugerida, excerpt, tags, html`), then editor pass against the client's guide (length, H2 rules, vocab bans, links, CTA, no `<h1>` in body).
-4. **Agent drafts** — cleanup (guarantee home link, append related box, unique slug) → allowlist sanitizer (drops `<h1>`, scripts, iframes, attributes, external links; title/excerpt/meta become plain text) → `POST /wp-json/wp/v2/posts` with `status=draft`.
-5. **You review** — Notion row → `Generado` (good) or `Revisar` (read Nota: length, quota, anything the sanitizer removed, suggested new tags) + Telegram ping with word count and edit link.
+And this is the article, exactly as it would reach WordPress:
 
-## Multi-client onboarding (new site in ~10 min)
+![Preview of the demo article: a panel with the URL, SEO title, SEO description, excerpt, category and tags, and the article below](docs/img/demo.png)
 
-1. Client sends: site URL, monthly quota, author display name, full style guide markdown (see [`guides/style-guide.example.md`](guides/style-guide.example.md)).
-2. You: new row in Notion `Clientes` (title = `https://` URL, `Cupo/mes`, paste guide inside the page) + dedicated WP user (Author or Contributor role) + app password in `wp_credentials.json` + optional `AUTHOR_MAP_JSON` entry.
-3. Test: one `Pendiente` row → `python blog_automation.py` → check draft → feedback → done. No code changes.
+## What it does
+
+- **Researches before writing.** It reads the first Google results that can be read (three by default, through [Serper](https://serper.dev)) and gives them to the model as source material.
+- **Follows each client's guide.** Every site has its style guide in its own Notion page, and the model only gets that one.
+- **Links to pages that exist.** The model gets the list of posts it can link to, and the agent checks any other link before the draft goes up. Categories and tags are only used if the site already has them.
+- **Flags what a person has to look at.** Wrong length, links or HTML removed, an editor pass that was not happy: the row ends in `Revisar`, with each reason in the note.
+- **Doesn't lose what you've paid for.** The text is saved on disk. If WordPress or Notion fail, the next run carries on from there instead of paying the AI again. A call that may have been billed, or a draft that may already exist, is never repeated blindly.
+- **Tells you what each article cost,** worked out from the tokens the API returns, and adds it up by month and client.
+- **Runs unattended.** Monthly quota per client, one run at a time, retries with backoff, exit codes for your monitor and at most one alert a day for a failure that repeats.
+- **Distrusts what it reads.** The model reads third-party pages, so its output is treated as hostile. See [Security](#security).
+
+## Set it up
+
+1. Create the two Notion databases: [`docs/NOTION_SETUP.md`](docs/NOTION_SETUP.md).
+2. Fill in the settings and one WordPress application password per site:
+
+   ```bash
+   cp .env.example .env
+   cp wp_credentials.example.json wp_credentials.json
+   ```
+
+3. Check everything. It doesn't write or spend anything:
+
+   ```bash
+   python blog_automation.py comprobar
+   ```
+
+4. Set one row to `Pendiente` and run it. It uses the AI for real, and that costs money, but it only leaves a preview on your disk:
+
+   ```bash
+   python blog_automation.py
+   ```
+
+5. Set `DRY_RUN=false` to get real drafts, and put it in cron: [`docs/DEPLOY_VPS.md`](docs/DEPLOY_VPS.md).
+
+Something doesn't work? [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
+
+## Commands
+
+| `python blog_automation.py …` | |
+|---|---|
+| *(nothing)* | Generates the pending articles. It's what cron runs |
+| `--articulo LINK` | Only that article: its Notion link or its id |
+| `--limite N` | At most N articles in this run |
+| `--dry-run` | Simulates even if `.env` says `DRY_RUN=false` |
+| `--regenerar` | Ignores the saved text and writes it again, paying again |
+| `comprobar` | Checks the settings, the Notion columns, access to each WordPress, the AI key and Telegram |
+| `demo` | The run with sample data described above |
+| `costes` | What the AI has cost, by month and client |
+
+Exit code: `0` all good, `1` something failed, `2` settings missing.
+
+## Choose the AI
+
+| `AI_PROVIDER` | Default model | Key | Worth knowing |
+|---|---|---|---|
+| `openai` *(default)* | `gpt-5.4` | `OPENAI_API_KEY` | Compatible servers work too, with `OPENAI_BASE_URL` |
+| `anthropic` | `claude-opus-5-6` | `ANTHROPIC_API_KEY` | Needs `pip install -r requirements-anthropic.txt`. Not available to organizations with zero data retention: use `claude-opus-5-5` there |
+| `gemini` | `gemini-3.8-flash` | `GEMINI_API_KEY` | On the free tier Google can use what you send to improve its products: use a paid project for clients' work |
+
+Any other model of theirs goes in `OPENAI_MODEL`, `ANTHROPIC_MODEL` or `GEMINI_MODEL`. Prices and what to expect per article: [`docs/COSTS.md`](docs/COSTS.md).
+
+## How it works
+
+1. **You brief.** A row in `Artículos` with client, `Keyword`, `Enfoque` and state `Pendiente`.
+2. **It checks before spending.** Quota, client URL and access to WordPress. Then the row goes to `En curso`.
+3. **It researches and writes.** It downloads the Google results, cleans them and passes them on marked as untrusted data. One pass writes the article and another one edits it against that client's guide.
+4. **It drafts.** It sanitizes the HTML, removes links to pages that don't exist, adds the call to action and related posts, and creates the entry with `status=draft`.
+5. **You review.** The row ends in `Generado`, or in `Revisar` with the reasons, and Telegram has the link to edit the draft.
+
+Design and decisions: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). The prompts: [`docs/PROMPTS.md`](docs/PROMPTS.md).
+
+## Add a client
+
+1. Ask for the site URL, the monthly quota and its style guide. There is a template in [`guides/style-guide.example.md`](guides/style-guide.example.md).
+2. Create its row in `Clientes`, with the guide pasted inside the page, and a WordPress user with the Author or Contributor role. Its application password goes in `wp_credentials.json`.
+3. Run `python blog_automation.py comprobar` and test with one article. No code to touch.
 
 ## Repo layout
 
 ```
-blog_automation.py              # the agent (single file)
-guides/style-guide.example.md   # template client guide
-tests/                          # offline tests (network mocked): python -m pytest tests/ -q
-docs/
-  ARCHITECTURE.md               # design + decisions + security
-  NOTION_SETUP.md               # databases, properties, states
-  DEPLOY_VPS.md                 # VPS, WordPress, cron
-  PROMPTS.md                    # writer/editor prompts explained
-  COSTS.md                      # per-article math + volume table
-  TROUBLESHOOTING.md            # every error we hit in production
-CHANGELOG.md / CONTRIBUTING.md / LICENSE (MIT)
+blog_automation.py      # entry point: what cron runs
+blog_agent/             # the program, one module per responsibility (map in docs/ARCHITECTURE.md)
+guides/                 # template of a client's style guide, in both languages
+tests/                  # offline tests: python -m unittest discover -s tests
+docs/                   # NOTION_SETUP, DEPLOY_VPS, ARCHITECTURE, PROMPTS, COSTS, TROUBLESHOOTING
 ```
 
-## Placeholders & security
+## Security
 
-Sanitized by design: no real hosts, tokens, chat IDs, keys or client content — only `example.com` placeholders. Secrets live in `.env` / `wp_credentials.json` (both gitignored). Least privilege everywhere: per-site WP app passwords, Notion integration scoped to the two DBs, Telegram token in env. Details in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#security).
+- **What the model writes is hostile until cleaned.** An allowlist sanitizer rebuilds the HTML right before it is sent: only `p, h2, h3, ul, ol, li, strong, em` and `a`, with links only to the client's own `https` domain. Shortcodes and bare URLs, which WordPress would run or embed, are disarmed too. Everything removed is listed in the note.
+- **Downloads can't reach your network.** Google results are only fetched over `https` from public IPs. Every redirect is checked again, and so is the IP it actually connects to. There are size and time caps.
+- **Secrets stay out of sight.** They are redacted from the log, Notion and Telegram, and errors never show text that could carry a token.
+- **Least privilege.** One application password per site, a Notion integration that only sees two databases, and an agent that runs as a user of its own and can't change its own code.
 
-Recommended hardening for every site (step by step in [`docs/DEPLOY_VPS.md`](docs/DEPLOY_VPS.md)):
+Do this on every site too, step by step in [`docs/DEPLOY_VPS.md`](docs/DEPLOY_VPS.md):
 
-- **Dedicated WordPress user with the Author or Contributor role** — neither has `unfiltered_html`, so WordPress filters whatever the agent posts as a second layer behind its own sanitizer. Never an Administrator.
-- **`define('DISALLOW_UNFILTERED_HTML', true);`** in `wp-config.php`, so no role (not even an admin whose app password leaks) can store raw scripts.
-- **`https://` site URLs only** — the Notion `Cliente` title and the `wp_credentials.json` keys. The agent refuses plain `http` (credentials would travel in clear).
-- **Log file mode `0640` with logrotate**, owned by the unprivileged cron user.
+- **A WordPress user just for the agent, as Author or Contributor.** Neither has `unfiltered_html`, so WordPress filters whatever it receives as a second layer. Never an Administrator.
+- **`define('DISALLOW_UNFILTERED_HTML', true);`** in `wp-config.php`, so not even an administrator's leaked password can store a script.
+- **`https://` URLs only.** The agent refuses `http`, where the password would travel in clear.
+
+This repo has no real hosts, tokens or client content. Yours go in `.env` and `wp_credentials.json`, which git ignores.
 
 ## License
 

@@ -1,55 +1,83 @@
 # DEPLOY_VPS (ES) — [English here](DEPLOY_VPS.md)
 
-Ejecuta el agente con un usuario dedicado y sin privilegios (nunca root):
+Para Ubuntu y Debian. En AlmaLinux y Rocky solo cambian los paquetes. El agente corre con un usuario propio que solo puede escribir en su carpeta de datos: si alguien se hiciera con él, no podría cambiar el código ni leer nada más del servidor.
+
+## Instalar
 
 ```bash
-sudo useradd --system --home /opt/notion-wp-blog-agent --shell /usr/sbin/nologin blogagent
+sudo apt install git python3-venv     # AlmaLinux y Rocky: sudo dnf install git python3.12
+sudo useradd --system --home /var/lib/notion-wp-blog-agent --shell /usr/sbin/nologin blogagent
 sudo git clone https://github.com/miguelmartt/notion-wp-blog-agent.git /opt/notion-wp-blog-agent
 cd /opt/notion-wp-blog-agent
-sudo python3 -m venv venv && sudo ./venv/bin/pip install -r requirements.txt   # versiones fijadas
-sudo cp .env.example .env            # rellenar
-sudo cp wp_credentials.example.json wp_credentials.json  # una entrada por web, claves solo https://
-sudo chown -R blogagent:blogagent /opt/notion-wp-blog-agent
-sudo chmod 600 .env wp_credentials.json
-sudo -u blogagent ./venv/bin/python blog_automation.py   # prueba (necesita una fila Pendiente)
+sudo python3 -m venv venv
+sudo ./venv/bin/pip install -r requirements.txt     # con Anthropic: requirements-anthropic.txt
+sudo install -d -o blogagent -g blogagent -m 0750 /var/lib/notion-wp-blog-agent
+sudo cp .env.example .env
+sudo cp wp_credentials.example.json wp_credentials.json
+sudo chown root:blogagent .env wp_credentials.json
+sudo chmod 640 .env wp_credentials.json
 ```
 
-El lock del cron es un `flock` sobre `.blog_automation.lock`, junto al script, así que la carpeta tiene que ser escribible por `blogagent`. Si una ejecución revienta, el kernel lo suelta solo; `LOCK_FILE` ya no se lee.
+Rellena los dos ficheros. En `.env`, pon también la carpeta de datos:
 
-## WordPress por web (una vez)
+```bash
+DATA_DIR=/var/lib/notion-wp-blog-agent
+```
 
-1. **Usuario dedicado** para el agente (p. ej. `automatizacion`) con rol **Autor** o **Colaborador**, nunca Administrador ni Editor. Ninguno de los dos tiene `unfiltered_html`, así que el filtro KSES de WordPress pasa por todo lo que publica el agente: una segunda capa detrás de su propio saneado. Al Colaborador le basta para guardar borradores, que es lo único que hace el agente.
-   Contrapartida: Autor y Colaborador no pueden asignar otro autor. Con `AUTHOR_MAP_JSON`, el agente reintenta sin `author` y el borrador queda a nombre del usuario de automatización: cámbialo al publicar.
-2. En `wp-config.php`, encima de "¡Eso es todo, deja de editar!":
+En AlmaLinux 9 y Rocky 9, crea el venv con `python3.12 -m venv venv`: el Python del sistema es el 3.9. El agente funciona con él, pero varias librerías ya no publican arreglos para esa versión.
+
+## Cada WordPress, una vez
+
+1. **Un usuario solo para el agente,** por ejemplo `automatizacion`, con rol **Autor** o **Colaborador**. Nunca Administrador ni Editor: sin `unfiltered_html`, WordPress también filtra todo lo que manda el agente. Un Colaborador solo puede guardar borradores, y no hace falta más.
+   A cambio, ninguno puede firmar como otra persona. Con `AUTHOR_MAP_JSON`, el agente lo intenta y, si no le dejan, el borrador se queda a su nombre: cámbialo al publicar.
+2. **En `wp-config.php`,** encima de "¡Eso es todo, deja de editar!":
    ```php
    define('DISALLOW_UNFILTERED_HTML', true);
    ```
-   Quita `unfiltered_html` a todos los roles (también administradores y editores): ni con una app password de admin filtrada se puede guardar un `<script>`.
-3. `Usuarios → automatizacion → Contraseñas de aplicación` → pegar en `wp_credentials.json`. Las URLs de las webs (aquí y en el título `Cliente` de Notion) tienen que ser `https://`: el agente rechaza `http`, donde la app password viajaría en claro.
-4. Recomendado — exponer meta Yoast a REST en `functions.php`:
-```php
-add_action('rest_api_init', function () {
-  foreach (['_yoast_wpseo_title','_yoast_wpseo_metadesc'] as $k) {
-    register_meta('post', $k, ['type'=>'string','single'=>true,'show_in_rest'=>true,'auth_callback'=>function(){return current_user_can('edit_posts');}]);
-  }
-});
-```
-Sin esto publica igual y lo marca en Nota.
+   Quita `unfiltered_html` a todos los roles, también a los administradores.
+3. **Una contraseña de aplicación:** *Usuarios → automatizacion → Contraseñas de aplicación*. Pégala en `wp_credentials.json`, con la URL `https://` de la web como clave, la misma que en Notion.
+4. **Si usas Yoast,** deja que la API escriba el título y la descripción SEO. En el `functions.php` del tema hijo o en un plugin tuyo:
+   ```php
+   add_action('rest_api_init', function () {
+     foreach (['_yoast_wpseo_title', '_yoast_wpseo_metadesc'] as $campo) {
+       register_meta('post', $campo, [
+         'type' => 'string',
+         'single' => true,
+         'show_in_rest' => true,
+         'auth_callback' => function () { return current_user_can('edit_posts'); },
+       ]);
+     }
+   });
+   ```
+   Sin esto el borrador se crea igual, y los dos textos van en la nota para que los pegues.
 
-Tags: el agente solo asigna tags que ya existen (Autor y Colaborador tampoco pueden crearlas). Las nuevas que sugiere el modelo van a la `Nota` de Notion; créalas a mano si encajan.
+## Comprobar y probar
+
+Con el usuario del agente, para ver lo mismo que verá el cron:
+
+```bash
+sudo -u blogagent ./venv/bin/python blog_automation.py comprobar
+```
+
+Cuando diga `Todo listo`, pon una fila en `Pendiente` y genérala. Con `DRY_RUN=true` solo deja una vista previa:
+
+```bash
+sudo -u blogagent ./venv/bin/python blog_automation.py --limite 1
+```
+
+Si te convence, pon `DRY_RUN=false`. Siguen siendo borradores: el agente no publica.
 
 ## Log
-
-Solo lo leen el usuario del cron y el grupo `adm`, y rota cada semana:
 
 ```bash
 sudo install -o blogagent -g adm -m 0640 /dev/null /var/log/notion-wp-blog.log
 ```
 
-`/etc/logrotate.d/notion-wp-blog`:
+En `/etc/logrotate.d/notion-wp-blog`:
 
 ```
 /var/log/notion-wp-blog.log {
+    su root adm
     weekly
     rotate 8
     compress
@@ -60,21 +88,59 @@ sudo install -o blogagent -g adm -m 0640 /dev/null /var/log/notion-wp-blog.log
 }
 ```
 
-Los secretos se redactan antes de llegar al log, pero sigue conteniendo keywords, URLs de clientes y de la SERP.
+En `su` va `root adm`, no el usuario del agente, que no puede renombrar ficheros en `/var/log`. Cuando ya haya algo en el log, comprueba que rota de verdad: esto tiene que dejar un fichero `.1`.
+
+```bash
+sudo logrotate --force /etc/logrotate.d/notion-wp-blog && ls -l /var/log/notion-wp-blog.log*
+```
+
+Los secretos se tapan antes de llegar al log, pero sí lleva las URLs y las keywords de tus clientes.
 
 ## Cron
 
 `sudo crontab -u blogagent -e`:
 
 ```cron
-*/30 * * * * cd /opt/notion-wp-blog-agent && umask 027 && ./venv/bin/python blog_automation.py >> /var/log/notion-wp-blog.log 2>&1
+*/30 * * * * cd /opt/notion-wp-blog-agent && umask 027 && timeout 6h ./venv/bin/python blog_automation.py >> /var/log/notion-wp-blog.log 2>&1
 ```
 
-El lock evita solapes. `DRY_RUN=false` en `.env` para borradores reales (siempre draft).
+Si una ejecución dura más que el intervalo, la siguiente ve el bloqueo y se va. `timeout` corta la que se quede colgada, para que no retenga el bloqueo para siempre.
+
+**Para enterarte cuando deje de funcionar,** usa un monitor de cron, de los que avisan si no les llega un ping. El programa solo sale con 0 si todo ha ido bien, así que el ping va al final de la misma línea:
+
+```cron
+*/30 * * * * cd /opt/notion-wp-blog-agent && umask 027 && timeout 6h ./venv/bin/python blog_automation.py >> /var/log/notion-wp-blog.log 2>&1 && curl -fsS -m 10 -o /dev/null https://tu-monitor.example/tu-id
+```
+
+Cubre lo que Telegram no puede: un servidor apagado o un cron que no arranca.
+
+## Actualizar
+
+```bash
+cd /opt/notion-wp-blog-agent
+sudo git pull
+sudo ./venv/bin/pip install -r requirements.txt
+sudo -u blogagent ./venv/bin/python blog_automation.py comprobar
+```
+
+Antes, lee las notas de la versión en [CHANGELOG.md](../CHANGELOG.md).
+
+### Desde la 1.1
+
+Sigue funcionando con la carpeta como estaba: sin `DATA_DIR`, el agente escribe en la del proyecto. Para pasar al reparto de arriba, antes del `git pull`:
+
+```bash
+cd /opt/notion-wp-blog-agent
+sudo chown -R root:root .
+sudo chown root:blogagent .env wp_credentials.json
+sudo chmod 640 .env wp_credentials.json
+sudo install -d -o blogagent -g blogagent -m 0750 /var/lib/notion-wp-blog-agent
+printf '\nDATA_DIR=/var/lib/notion-wp-blog-agent\n' | sudo tee -a .env > /dev/null
+```
 
 ## Opcional: firewall de salida
 
-Las páginas de la SERP solo se descargan por `https` desde hosts que resuelven a IPs públicas, y cada redirección se vuelve a comprobar. Queda una ventana pequeña (DNS rebinding): `requests` vuelve a resolver el nombre al conectar. Para cerrarla, que sea el kernel quien rechace los destinos internos para el usuario del cron (dejando accesible el DNS local):
+El agente ya se niega a descargar páginas de direcciones internas. Con esto se niega también el kernel, para ese usuario y con cualquier programa. Deja accesible el DNS local:
 
 ```bash
 sudo iptables -A OUTPUT -m owner --uid-owner blogagent -d 127.0.0.53 -p udp --dport 53 -j ACCEPT
@@ -85,8 +151,8 @@ done
 sudo ip6tables -A OUTPUT -m owner --uid-owner blogagent -d ::1/128,fc00::/7,fe80::/10 -j REJECT
 ```
 
-Hazlas persistentes con la herramienta de tu distro (`iptables-persistent`, `nftables`).
+Si tu servidor DNS está en otra dirección (mira `/etc/resolv.conf`), cambia `127.0.0.53`. Haz permanentes las reglas con la herramienta de tu sistema: `iptables-persistent`, `nftables`…
 
 ## Costes
 
-Ver [COSTS.es.md](COSTS.es.md). Pon límite de uso OpenAI ($5/mes sobra para ~30 artículos).
+Pon un límite de gasto en tu proveedor de IA. Precios y qué esperar: [COSTS.es.md](COSTS.es.md).

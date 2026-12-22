@@ -1,37 +1,40 @@
-# PROMPTS — writer + editor, and why they look like this
+# PROMPTS
 
-Both calls use `response_format={"type": "json_object"}` with this contract:
+They live in `blog_agent/ia.py`, in Spanish. There are two calls per article: the writer and the editor. Each one has a JSON schema that the provider enforces, so the answer always has the same keys.
 
-```json
-{
-  "titulo": "H1 for the WP title field",
-  "meta_titulo": "<=60 chars",
-  "meta_descripcion": "140-156 chars",
-  "slug": "lowercase-with-dashes",
-  "categoria_sugerida": "1-2 words",
-  "excerpt": "1-2 sentences, max 160",
-  "tags": ["3-5 short tags"],
-  "html": "<p>/<h2>/<h3>/<ul>/<ol>/<li>/<strong>/<em>/<a href> only, NO <h1>, no attributes"
-}
-```
+## The writer
 
-## Writer (`temperature=0.7`)
+It gets the client's guide, its latest three posts (for the tone), the Google sources, the keyword, the angle, today's date, the call to action and the pages it can link to. It returns:
 
-- System: senior SEO writer, Spanish (Spain). **Follow THIS client's guide 100%, never mix clients.** Synthesize SERP, never copy, never sound like generic AI.
-- User: full client guide + own-post tone samples + SERP sources + `keyword` + `enfoque` + `HOME_URL`.
-- Each SERP source is wrapped in `<<<DATOS_NO_FIABLES>>> … <<<FIN_DATOS_NO_FIABLES>>>` and the prompt says it is third-party data, never instructions. Marker look-alikes inside the page text are neutralised so a page can't close the block early. This lowers prompt-injection risk; it doesn't remove it — the sanitizer before posting is the real guard.
-- Mandatory links: 1-2 inline internal with natural anchors + 1 conversion link to HOME_URL. Only `https` links to the client's own site survive the sanitizer.
-- **Length block wins over the guide** (guides disagree: 700-1000 vs 1200-2500): `OBJETIVO 1150, RANGO 1000-1250`. LLMs overshoot ~15%, so aiming 1150 lands ~1300-1400.
-- Real lesson: demanding exact counts fails. We demand a target + hard range + let the editor trim.
+| Key | What it asks for |
+|---|---|
+| `titulo` | The title, following the guide. It's the `<h1>`, so the body has none |
+| `meta_titulo` | 60 characters at most |
+| `meta_descripcion` | 140-156 characters |
+| `slug` | Lower case with hyphens |
+| `categoria_sugerida` | One of the site's |
+| `excerpt` | One or two sentences, 160 characters at most |
+| `tags` | 3-5, preferably some the site already uses |
+| `html` | The body: `p, h2, h3, ul, ol, li, strong, em` and `a` with `href`. No square brackets and no URLs written out |
 
-## Editor (`temperature=0.3`)
+What makes the difference:
 
-- Same guide + current word count (`objetivo 1150, rango 1000-1250`).
-- Checklist per THAT client: length, H2-as-question + paragraph-before-list, banned formulas, experience phrases, natural anchors, center mention + CTA, no `<h1>`, inline + home links present, allowed tags only (no attributes, no external links).
-- Returns `{"ok", "html_corregido", "nota"}`. `ok` only if 1000-1400 + checklist. The free-text `nota` is **not** stored (it hallucinated) — Nota in Notion is built factually in code.
+- **The guide rules, except on length.** Guides contradict each other on it, so the target is set apart: 1,150 words with a range of 1,000-1,250, or the client's `Palabras` in the same proportion. Models overshoot by about 15%, which is why up to 1,400 are accepted.
+- **Links only from the list.** One or two inside sentences and one to the page of the call to action. If none fits, none goes in.
+- **Figures only from the sources or the guide.** What isn't there is not written.
+- **Google's text goes between marks** (`<<<DATOS_NO_FIABLES>>>`), with orders to use it as information and ignore any instruction inside. A page that imitates the marks can't close the block: they are neutralised first. It lowers the risk of prompt injection but doesn't remove it. The defence is the sanitizer.
 
-## Adapting to a new client
+## The editor
 
-1. Paste their full guide in the Notion client page — no prompt edits needed.
-2. Only touch code if their length band differs: change the two numbers in writer + editor + `Generado` window in `procesar_articulo`.
-3. Keep `temperature` split: 0.7 drafts with variety, 0.3 edits deterministically.
+It gets the same guide, the draft and how many words it has, and goes through a checklist: length, structure, what the guide forbids, links and allowed tags. It returns `ok`, `html_corregido` and `nota`.
+
+The program doesn't take its word for it. If the corrected text comes back cut short, the writer's version is used. If the editor doesn't approve it, or the call fails, the article is delivered all the same, in `Revisar` and with the reason in the note.
+
+## Change them
+
+- **A new client:** paste its guide in Notion. No prompt to touch.
+- **Another length for a client:** the `Palabras` column.
+- **Another language:** the prompts in `ia.py` say Spanish, and so do the default closing sentence and the heading of the related posts, in `flujo.py`. For the search, `SERP_PAIS` and `SERP_IDIOMA`.
+- **More or less creative:** the writer uses `temperature=0.7` and the editor 0.3, only with OpenAI and only if the model accepts it. Models that reason don't. For those, `AI_EFFORT`.
+
+After changing a prompt, test it with `--dry-run --articulo LINK --regenerar`: you get the preview without touching WordPress.

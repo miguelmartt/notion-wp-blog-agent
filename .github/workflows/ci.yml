@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        # 3.9 is what production runs (CONTRIBUTING.md).
+        # 3.9 is the oldest supported version (CONTRIBUTING.md).
         python: ["3.9", "3.12", "3.14"]
         include:
           - os: windows-latest
