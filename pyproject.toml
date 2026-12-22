@@ -1,0 +1,17 @@
+# Tool settings only: the project is run from its folder, not installed as a package.
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"  # the oldest Python the CI runs
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP", "W"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["_env", "blog_agent"]
+
+[tool.ruff.lint.per-file-ignores]
+"blog_agent/ia.py" = ["E501"]  # prompts: one line per instruction
+"blog_agent/borradores.py" = ["E501"]  # CSS of the preview
+"blog_agent/demo.py" = ["E501"]  # the sample article
+"tests/*" = ["E402", "E501"]  # _env has to be imported before blog_agent
