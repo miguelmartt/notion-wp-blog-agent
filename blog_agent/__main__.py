@@ -1,5 +1,7 @@
 """`python -m blog_agent`."""
 
-from .flujo import main
+import sys
 
-main()
+from .cli import main
+
+sys.exit(main())

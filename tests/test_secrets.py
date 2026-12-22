@@ -27,6 +27,8 @@ class RedactionTests(unittest.TestCase):
             "Authorization: Bearer abc.def-ghi_123": "abc.def-ghi_123",
             "Authorization: Basic dXNlcjpwYXNzd29yZA==": "dXNlcjpwYXNzd29yZA==",
             "key sk-proj-AbCdEf0123456789 here": "sk-proj-AbCdEf0123456789",
+            "key sk-ant-api03-AbCdEf0123456789 here": "sk-ant-api03-AbCdEf0123456789",
+            "key AIzaSyAbCdEf0123456789AbCdEf012345678 here": "AIzaSyAbCdEf0123456789AbCdEf012345678",
             "notion secret_AbCdEfGhIjKlMnOpQrSt": "secret_AbCdEfGhIjKlMnOpQrSt",
             "notion ntn_AbCdEfGhIjKlMnOpQrSt": "ntn_AbCdEfGhIjKlMnOpQrSt",
             "https://x.example/?api_key=SuperSecret1&q=1": "SuperSecret1",
@@ -110,13 +112,14 @@ class ErrorPathTests(unittest.TestCase):
             ba,
             acquire_lock=mock.Mock(return_value=True),
             load_wp_credentials=mock.Mock(return_value={}),
+            notion_get_atascados=mock.Mock(return_value=[]),
             notion_get_pending_articles=mock.Mock(return_value=[{"id": "page-1"}]),
             procesar_articulo=mock.Mock(side_effect=LEAKY_ERROR),
             notion_update_article=update,
             avisar_telegram=telegram,
         ):
             with self.assertLogs(ba.log, level="ERROR"):
-                ba.main()
+                self.assertEqual(ba.main([]), 1)
         nota = update.call_args.kwargs["nota"]
         self.assertEqual(update.call_args.args[:2], ("page-1", "Revisar"))
         self.assertIn("ConnectionError", nota)
@@ -132,13 +135,14 @@ class ErrorPathTests(unittest.TestCase):
             ba,
             acquire_lock=mock.Mock(return_value=True),
             load_wp_credentials=mock.Mock(return_value={}),
+            notion_get_atascados=mock.Mock(return_value=[]),
             notion_get_pending_articles=mock.Mock(return_value=[{"id": "p1"}, {"id": "p2"}]),
             procesar_articulo=mock.Mock(side_effect=RuntimeError("x")),
             notion_update_article=mock.Mock(side_effect=LEAKY_ERROR),
             avisar_telegram=mock.Mock(return_value=False),
         ):
             with self.assertLogs(ba.log, level="WARNING"):
-                ba.main()
+                self.assertEqual(ba.main([]), 1)
             self.assertEqual(ba.procesar_articulo.call_count, 2)
 
 

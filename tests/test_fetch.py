@@ -1,5 +1,6 @@
 """SERP downloads: SSRF guard, redirects, byte cap, deadline and text extraction."""
 
+import _socket
 import ipaddress
 import socket
 import time
@@ -18,9 +19,9 @@ def fake_dns(mapping):
         try:
             ips = [str(ipaddress.ip_address(host))]  # IP literals resolve to themselves
         except ValueError:
-            if host not in mapping:
-                raise socket.gaierror(socket.EAI_NONAME, "unknown host")
-            ips = mapping[host]
+            ips = mapping.get(host)
+        if not ips:
+            raise socket.gaierror(socket.EAI_NONAME, "unknown host")
         out = []
         for ip in ips:
             family = socket.AF_INET6 if ":" in ip else socket.AF_INET
@@ -71,6 +72,9 @@ class FakeSession:
 
     def __exit__(self, *exc):
         return False
+
+    def mount(self, prefix, adapter):
+        self.adapters = {prefix: adapter}
 
     def get(self, url, **kwargs):
         self.calls.append((url, kwargs, self.trust_env))
@@ -158,9 +162,10 @@ class DownloadTests(unittest.TestCase):
         self.assertIs(kwargs["stream"], True)
         self.assertIs(trust_env, False)
         self.assertIsNotNone(kwargs["timeout"])
+        self.assertIsInstance(session.adapters["https://"], ba._AdaptadorPublico)
         user_agent = kwargs["headers"]["User-Agent"]
         self.assertEqual(user_agent, ba.DESCARGA_USER_AGENT)
-        for marker in ("thewip", "blog-agent", "bot/"):
+        for marker in ("blog-agent", "blog_agent", "bot/"):
             self.assertNotIn(marker, user_agent.lower())
 
     def test_redirects_are_followed_manually_and_revalidated(self):
@@ -269,6 +274,40 @@ class TextExtractionTests(unittest.TestCase):
 
     def test_truncation(self):
         self.assertEqual(len(ba.html_a_texto("<p>" + "palabra " * 5000 + "</p>", max_chars=4000)), 4000)
+
+
+class RebindingTests(unittest.TestCase):
+    """A hostile DNS answers with a public IP when we check and with ours when we connect."""
+
+    def setUp(self):
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.server.settimeout(5)
+        self.addCleanup(self.server.close)
+        address = self.server.getsockname()
+        # The only connection these tests may open: this local server, whatever the target says.
+        connect = mock.patch.object(socket.socket, "connect", lambda s, target: _socket.socket.connect(s, address))
+        connect.start()
+        self.addCleanup(connect.stop)
+
+    def received(self):
+        client, _ = self.server.accept()
+        with client:
+            client.settimeout(5)
+            return client.recv(100)
+
+    def test_nothing_is_sent_to_an_internal_address(self):
+        with mock.patch.object(ba.socket, "getaddrinfo", fake_dns(PUBLIC_DNS)):  # passes validar_url_publica
+            with self.assertRaisesRegex(ba.URLNoPermitida, "127.0.0.1"):
+                ba._descargar_html("https://news.example/a", time.monotonic() + 5)
+        self.assertEqual(self.received(), b"")
+
+    def test_a_public_address_goes_on_to_the_tls_handshake(self):
+        with mock.patch.object(ba.socket, "getaddrinfo", fake_dns(PUBLIC_DNS)), \
+                mock.patch.object(socket.socket, "getpeername", lambda s: ("93.184.216.34", 443)):
+            connection = ba._ConexionPublica("news.example", 443)._new_conn()
+            connection.sendall(b"hello")
+            connection.close()
+        self.assertEqual(self.received(), b"hello")
 
 
 class PromptMarkingTests(unittest.TestCase):

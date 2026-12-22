@@ -1,20 +1,23 @@
 """Offline test environment for the blog_agent package.
 
-- Dummy env vars (always overridden: tests never see real secrets).
-- Stubs for python-dotenv / openai when they are not installed, and for
-  fcntl on non-POSIX dev machines (the agent itself targets Linux).
+- Dummy env vars, and only those: a real .env is never opened and the shell's
+  own settings are dropped, so tests never see real secrets.
 - Network guard: any real DNS lookup or socket connection raises.
+- Everything the agent writes goes to a temporary DATA_DIR.
+- No waiting between HTTP retries.
 - ``ba``: the whole package behind one name (see ``_Package``).
 
 Import it before blog_agent: ``from _env import ba``.
 """
 
+import atexit
 import importlib
 import os
 import pkgutil
+import shutil
 import socket
 import sys
-import types
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,8 +27,14 @@ if str(ROOT) not in sys.path:
 TELEGRAM_TOKEN = "123456789:AAH-test_token-value"
 OPENAI_KEY = "sk-test-0123456789abcdef"
 
+DATA_DIR = tempfile.mkdtemp(prefix="blog-agent-tests-")
+atexit.register(shutil.rmtree, DATA_DIR, ignore_errors=True)
+
+for _name in [n for n in os.environ if n.startswith(("AI_", "ANTHROPIC_", "GEMINI_", "OPENAI_", "SERP"))]:
+    del os.environ[_name]
 os.environ.update(
     {
+        "PYTHON_DOTENV_DISABLED": "1",
         "NOTION_TOKEN": "secret_testtesttesttesttesttest1234",
         "NOTION_ARTICULOS_DB_ID": "db-test",
         "OPENAI_API_KEY": OPENAI_KEY,
@@ -34,47 +43,11 @@ os.environ.update(
         "TELEGRAM_BOT_TOKEN": TELEGRAM_TOKEN,
         "TELEGRAM_CHAT_ID": "42",
         "WP_CREDENTIALS_FILE": str(ROOT / "tests" / "missing-wp-credentials.json"),
+        "DATA_DIR": DATA_DIR,
         "DRY_RUN": "false",
         "AUTHOR_MAP_JSON": '{"client.example": "Client Author"}',
     }
 )
-
-
-def _stub(name, **attrs):
-    module = types.ModuleType(name)
-    module.__dict__.update(attrs)
-    sys.modules[name] = module
-
-
-try:
-    import dotenv  # noqa: F401
-except ImportError:
-    _stub("dotenv", load_dotenv=lambda *a, **k: False)
-
-try:
-    import openai  # noqa: F401
-except ImportError:
-
-    class _OpenAI:
-        def __init__(self, *args, **kwargs):
-            def _blocked(*a, **k):
-                raise RuntimeError("OpenAI is not reachable from tests")
-
-            self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=_blocked))
-
-    _stub("openai", OpenAI=_OpenAI)
-
-try:
-    import fcntl  # noqa: F401
-
-    HAS_FCNTL = True
-except ImportError:
-    HAS_FCNTL = False
-
-    def _flock(*args, **kwargs):
-        raise OSError("fcntl.flock is not available on this platform")
-
-    _stub("fcntl", LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=_flock)
 
 
 def _no_network(*args, **kwargs):
@@ -129,5 +102,6 @@ class _Package:
 
 
 ba = _Package()
+ba.ESPERAS = (0, 0, 0)
 
-__all__ = ["ba", "HAS_FCNTL", "OPENAI_KEY", "TELEGRAM_TOKEN"]
+__all__ = ["DATA_DIR", "OPENAI_KEY", "ROOT", "TELEGRAM_TOKEN", "ba"]

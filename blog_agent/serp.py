@@ -8,44 +8,58 @@ import time
 from urllib.parse import urljoin, urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPSConnection
+from urllib3.connectionpool import HTTPSConnectionPool
 
-from . import config
+from . import config, red
+from .errores import ErrorExplicado
 from .html_seguro import html_a_texto
 from .secretos import log
+from .urls import _es_dominio
 
 # Descarga de páginas de la SERP: contenido de terceros, no fiable.
 DESCARGA_MAX_BYTES = 1_500_000
 DESCARGA_PLAZO_S = 20
 DESCARGA_MAX_REDIRECCIONES = 3
 DESCARGA_USER_AGENT = "Mozilla/5.0 (compatible; research-fetcher/1.0)"
+# Con menos texto que esto no es una fuente: página vacía, aviso de cookies, solo JavaScript...
+MIN_CARACTERES_FUENTE = 300
 
 
-def serper_buscar_top(keyword, enfoque, n=None):
-    """Top N resultados orgánicos. Devuelve [{titulo, url, snippet}]."""
+def _google(consulta, cuantos):
+    r = red.pedir_o_explicar(
+        "Serper", "post", "https://google.serper.dev/search", repetible=True, timeout=30,
+        headers={"X-API-KEY": config.SERPER_API_KEY, "Content-Type": "application/json"},
+        json={"q": consulta, "gl": config.SERP_PAIS, "hl": config.SERP_IDIOMA, "num": cuantos},
+    )
+    if r.status_code in (401, 403):
+        raise ErrorExplicado("Serper no acepta SERPER_API_KEY")
+    if r.status_code >= 400:
+        raise ErrorExplicado(f"Serper responde {r.status_code} (¿quedan créditos?)")
+    return r.json().get("organic", [])
+
+
+def serper_buscar_top(keyword, enfoque, n=10):
+    """Primeros resultados orgánicos. Devuelve [{titulo, url, snippet}]."""
     if not config.SERPER_API_KEY:
         log.warning("SERPER_API_KEY vacío: salto investigación SERP.")
         return []
-    n = n or config.SERP_NUM_RESULTADOS
-    q = f"{keyword} {enfoque}".strip() if enfoque else keyword
     try:
-        r = requests.post(
-            "https://google.serper.dev/search",
-            headers={"X-API-KEY": config.SERPER_API_KEY, "Content-Type": "application/json"},
-            json={"q": q, "gl": "es", "hl": "es", "num": n},
-            timeout=30,
-        )
-        r.raise_for_status()
-        organicos = r.json().get("organic", [])[:n]
-        out = []
-        for item in organicos:
-            url = item.get("link", "")
-            if not url:
-                continue
-            out.append({"titulo": item.get("title", ""), "url": url, "snippet": item.get("snippet", "")})
-        return out
-    except Exception as e:
-        log.warning("Fallo Serper (%s), sigo sin SERP.", e)
+        organicos = _google(f"{keyword} {enfoque or ''}".strip(), n)
+        if not organicos and enfoque:  # un enfoque largo puede dejar la búsqueda sin resultados
+            organicos = _google(keyword, n)
+    except ErrorExplicado as e:
+        log.warning("Sigo sin investigación en Google: %s.", e)
         return []
+    except Exception as e:
+        log.warning("Sigo sin investigación en Google (%s).", type(e).__name__)
+        return []
+    return [
+        {"titulo": item.get("title", ""), "url": item["link"], "snippet": item.get("snippet", "")}
+        for item in organicos[:n]
+        if item.get("link")
+    ]
 
 
 class URLNoPermitida(Exception):
@@ -74,15 +88,42 @@ def ip_publica(ip):
     )
 
 
-def validar_url_publica(url):
-    """Comprueba que una URL de terceros es https y que su host SOLO resuelve a IPs públicas.
+class _ConexionPublica(HTTPSConnection):
+    """Mira la IP a la que se ha conectado de verdad, antes de mandar un solo byte.
 
-    Riesgo residual (DNS rebinding): requests vuelve a resolver el nombre al
-    conectar, así que un DNS malicioso con TTL 0 podría dar una IP pública aquí y
-    una interna milisegundos después. La ventana es corta; para cerrarla del todo,
-    bloquea en el firewall la salida del usuario del cron hacia redes internas y
-    169.254.169.254 (ver docs/DEPLOY_VPS.md).
+    validar_url_publica resuelve el nombre y requests lo vuelve a resolver al
+    conectar: entre medias, un DNS malicioso podría cambiar una IP pública por una
+    interna (DNS rebinding). Aquí ya no hay nombre que valga.
     """
+
+    def _new_conn(self):
+        conexion = super()._new_conn()
+        try:
+            exigir_ip_publica(conexion.getpeername()[0])
+        except Exception:
+            conexion.close()
+            raise
+        return conexion
+
+
+class _PoolPublico(HTTPSConnectionPool):
+    ConnectionCls = _ConexionPublica
+
+
+class _AdaptadorPublico(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"https": _PoolPublico}
+
+
+def exigir_ip_publica(texto):
+    ip = ipaddress.ip_address(texto.split("%", 1)[0])
+    if not ip_publica(ip):
+        raise URLNoPermitida(f"IP no pública ({ip})")
+
+
+def validar_url_publica(url):
+    """Comprueba que una URL de terceros es https y que su host SOLO resuelve a IPs públicas."""
     partes = urlparse(url)
     if partes.scheme != "https":
         raise URLNoPermitida("solo https")
@@ -103,9 +144,7 @@ def validar_url_publica(url):
     if not infos:
         raise URLNoPermitida("el host no resuelve")
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%", 1)[0])
-        if not ip_publica(ip):
-            raise URLNoPermitida(f"IP no pública ({ip})")
+        exigir_ip_publica(info[4][0])
 
 
 def _codificacion(respuesta, datos):
@@ -125,6 +164,7 @@ def _descargar_html(url, limite):
     actual = url
     with requests.Session() as sesion:
         sesion.trust_env = False  # sin proxies ni .netrc del entorno
+        sesion.mount("https://", _AdaptadorPublico())
         for _ in range(DESCARGA_MAX_REDIRECCIONES + 1):
             validar_url_publica(actual)
             r = sesion.get(
@@ -194,11 +234,32 @@ def descargar_texto_url(url, max_chars=4000):
     return html_a_texto(contenido, max_chars=max_chars)
 
 
-def investigar_serp(keyword, enfoque, n=None):
-    """Busca top Google y descarga contenido."""
-    top = serper_buscar_top(keyword, enfoque, n=n)
-    investigacion = []
-    for item in top:
+def _host_de(url):
+    try:
+        return urlparse(url).hostname
+    except ValueError:
+        return None
+
+
+def investigar_serp(keyword, enfoque, n=None, excluir=""):
+    """Las `n` primeras páginas de Google que se dejan leer, con su texto.
+
+    La web del propio cliente (`excluir`) no cuenta: el artículo no se investiga
+    a sí mismo.
+    """
+    n = config.SERP_NUM_RESULTADOS if n is None else n
+    if not n:
+        return []
+    propia = _host_de(excluir)
+    fuentes = []
+    for item in serper_buscar_top(keyword, enfoque, max(10, n)):
+        if len(fuentes) == n:
+            break
+        if _es_dominio(_host_de(item["url"]), propia):
+            continue
         texto = descargar_texto_url(item["url"])
-        investigacion.append({**item, "texto": texto})
-    return investigacion
+        if len(texto) >= MIN_CARACTERES_FUENTE:
+            fuentes.append({**item, "texto": texto})
+        elif texto:
+            log.info("Sin texto que aprovechar: %s", item["url"])
+    return fuentes

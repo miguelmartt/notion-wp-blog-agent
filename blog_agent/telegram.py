@@ -1,8 +1,10 @@
-"""Avisos por Telegram."""
+"""Avisos por Telegram (opcionales)."""
 
-import requests
+import json
+import os
+import time
 
-from . import config
+from . import config, red
 from .secretos import log, redactar_secretos
 
 
@@ -12,10 +14,15 @@ def avisar_telegram(texto):
     El token va en la URL (/bot<TOKEN>/) y requests lo repite en el texto de sus
     excepciones, así que de un fallo solo se loguea el tipo.
     """
-    url = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage"
+    if not config.TELEGRAM_BOT_TOKEN:
+        return False
     try:
-        r = requests.post(
-            url, json={"chat_id": config.TELEGRAM_CHAT_ID, "text": redactar_secretos(texto)[:4000]}, timeout=15
+        r = red.pedir(
+            "post",
+            f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage",
+            repetible=False,
+            json={"chat_id": config.TELEGRAM_CHAT_ID, "text": redactar_secretos(texto)[:4000]},
+            timeout=15,
         )
     except Exception as e:
         log.warning("No pude avisar por Telegram (%s).", type(e).__name__)
@@ -24,3 +31,24 @@ def avisar_telegram(texto):
         log.warning("Telegram respondió %s.", r.status_code)
         return False
     return True
+
+
+def avisar_una_vez(texto, horas=24):
+    """Para fallos que darían el mismo aviso en cada ejecución: como mucho uno al día."""
+    texto = redactar_secretos(texto)
+    fichero = os.path.join(config.DATA_DIR, ".avisos.json")
+    ahora = time.time()
+    try:
+        with open(fichero, encoding="utf-8") as f:
+            recientes = {t: cuando for t, cuando in json.load(f).items() if ahora - cuando < horas * 3600}
+    except (OSError, ValueError, AttributeError, TypeError):
+        recientes = {}
+    if texto in recientes:
+        return
+    if avisar_telegram(texto):
+        recientes[texto] = ahora
+        try:
+            with open(fichero, "w", encoding="utf-8") as f:
+                json.dump(recientes, f, ensure_ascii=False)
+        except OSError as e:
+            log.warning("No pude apuntar el aviso en %s (%s).", fichero, type(e).__name__)
