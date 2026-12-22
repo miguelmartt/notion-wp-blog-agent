@@ -1,8 +1,8 @@
-# Example client style guide (template)
+# Style guide (template)
 
-> Copy this file into your client's Notion page (the row in the Clientes
-> database). The agent reads the whole page as `guia_estilo` and follows
-> ONLY that client's guide. Never mix rules between clients.
+> Paste it inside the client's page in Notion, in the `Clientes` database, and adapt it. The
+> agent reads the whole page and follows only that client's guide. Be specific: a rule with an
+> example works better than three adjectives. Delete this note when you're done.
 
 ## 1. Tone and voice
 
@@ -10,40 +10,41 @@
 - Empathetic, no judgement, never alarmist.
 - Direct but warm. No corporate jargon.
 
-## 2. Length and structure
+## 2. Structure
 
-- **Usual length:** 1000-1250 words.
-- Short intro hook (2-4 sentences) that validates the reader.
+- Short opening (2-4 sentences) that shows we understand the reader's problem.
 - H2s as real questions the reader would search for.
-- Every H2 followed by a real paragraph, never a list directly.
-- Short closing with a soft CTA to contact.
+- Every H2 is followed by a paragraph, never by a list.
+- Short closing, without selling too hard.
+
+The length is not set here: it's the `Palabras` column of the client.
 
 ## 3. Lists and FAQ
 
-- Explanatory text first, lists only when they truly help.
-- Numbered lists for actionable steps, bullets for signs/examples.
-- FAQ block only if it adds something new, not by routine.
+- Explain first; lists only when they truly help.
+- Numbered lists for steps, bullets for signs or examples.
+- A FAQ block only if it adds something new, not by routine.
+
+Only paragraphs, H2, H3, lists, bold, italics and links reach WordPress. Tables and images are added by hand.
 
 ## 4. Vocabulary
 
-- Own words: list them here.
-- Banned words/formulas: list them here (e.g. "Ultimate guide...", "Discover...").
+- Our own words: list them here.
+- Banned words and formulas: list them here ("The ultimate guide to…", "In today's world…").
 
-## 5. Internal links and brand mentions
+## 5. Links and mentions
 
-- 1-3 related posts with natural anchor text, never pasted URLs.
-- Brand mentioned naturally mid-article or at closing, never as an interruption.
-- Final contact block: phone, email, address.
+- 1-2 links to other posts, inside a sentence and with natural text. Never a pasted URL.
+- The brand is mentioned naturally, never as an interruption.
 
-## 6. Meta
+The closing sentence with its link is not set here: it's the `CTA` column of the client.
 
-- Natural meta title (max 60 chars), no clickbait.
-- Natural meta description (140-156 chars), no template formulas.
+## 6. SEO title and description
 
-## 7. Quick checklist before publishing
+- Natural title, 60 characters at most, no clickbait.
+- Natural description, 140-156 characters, no template formulas.
 
-- [ ] H1 is the real question someone would search?
-- [ ] Opening validates the reader in 2-4 sentences?
-- [ ] Every H2 followed by a paragraph?
-- [ ] No banned formulas?
-- [ ] Links use natural anchors?
+## 7. Facts
+
+- What we can say about ourselves: years open, services, areas we cover, prices.
+- What we never say: promises of results, comparisons with competitors.
