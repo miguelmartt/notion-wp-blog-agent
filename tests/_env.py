@@ -1,14 +1,17 @@
-"""Offline test environment for blog_automation.
+"""Offline test environment for the blog_agent package.
 
 - Dummy env vars (always overridden: tests never see real secrets).
 - Stubs for python-dotenv / openai when they are not installed, and for
   fcntl on non-POSIX dev machines (the agent itself targets Linux).
 - Network guard: any real DNS lookup or socket connection raises.
+- ``ba``: the whole package behind one name (see ``_Package``).
 
-Import it before blog_automation: ``from _env import ba``.
+Import it before blog_agent: ``from _env import ba``.
 """
 
+import importlib
 import os
+import pkgutil
 import socket
 import sys
 import types
@@ -82,6 +85,49 @@ socket.getaddrinfo = _no_network
 socket.socket.connect = _no_network
 socket.socket.connect_ex = _no_network
 
-import blog_automation as ba  # noqa: E402
+import blog_agent  # noqa: E402
+
+MODULES = [
+    importlib.import_module(f"blog_agent.{info.name}")
+    for info in pkgutil.iter_modules(blog_agent.__path__)
+    if info.name != "__main__"
+]
+
+
+class _Package:
+    """The package seen as a single module, so tests don't care who owns a name.
+
+    Reading ``ba.X`` finds X in the module that defines it. Setting it (mock.patch
+    included) sets it in every module that has it, imported copies too.
+    """
+
+    __file__ = str(ROOT / "blog_automation.py")
+
+    def __init__(self):
+        self.__dict__["_removed"] = {}
+
+    @staticmethod
+    def _owners(name):
+        return [module for module in MODULES if name in vars(module)]
+
+    def __getattr__(self, name):
+        for module in self._owners(name):
+            return getattr(module, name)
+        raise AttributeError(f"no module of blog_agent defines {name!r}")
+
+    def __setattr__(self, name, value):
+        owners = self._owners(name) or self._removed.pop(name, [])
+        if not owners:
+            raise AttributeError(f"no module of blog_agent defines {name!r}")
+        for module in owners:
+            setattr(module, name, value)
+
+    def __delattr__(self, name):  # mock.patch restores with delattr + setattr
+        self._removed[name] = self._owners(name)
+        for module in self._removed[name]:
+            delattr(module, name)
+
+
+ba = _Package()
 
 __all__ = ["ba", "HAS_FCNTL", "OPENAI_KEY", "TELEGRAM_TOKEN"]
