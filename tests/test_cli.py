@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _doubles import SITE
+from _doubles import AUTH, SITE, ProgramTestCase
 
-from _env import ROOT, ba
+from _env import DATA_DIR, ROOT, ba
 
 
 def run(*argv):
@@ -46,7 +46,7 @@ class OrderTests(unittest.TestCase):
     def test_version_and_help(self):
         self.assertIn(ba.__version__, run("--version")[1])
         help_text = run("--help")[1]
-        for order in ("procesar", "costes"):
+        for order in ("procesar", "comprobar", "costes"):
             self.assertIn(order, help_text)
 
     def test_costs_without_history(self):
@@ -118,7 +118,7 @@ class ConfigurationTests(unittest.TestCase):
         result = run_process(TELEGRAM_CHAT_ID="1", WP_CREDENTIALS_FILE="missing.json", AI_MAX_TOKENS="lots")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         for name in ("NOTION_TOKEN", "NOTION_ARTICULOS_DB_ID", "OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN",
-                     "missing.json", "AI_MAX_TOKENS"):
+                     "missing.json", "AI_MAX_TOKENS", "comprobar"):
             self.assertIn(name, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
@@ -162,6 +162,65 @@ class CredentialsTests(unittest.TestCase):
     def test_incomplete_or_other_site(self):
         self.assertIsNone(ba.wp_auth_for(SITE, {SITE: {"wp_user": "a", "wp_app_password": ""}}))
         self.assertIsNone(ba.wp_auth_for(SITE, {"https://other.example": {"wp_user": "a", "wp_app_password": "b"}}))
+
+
+class CheckTests(ProgramTestCase):
+    """`comprobar` only reads."""
+
+    def check(self, **settings):
+        with self.net.connected(**{"ARTICULOS_DB_ID": "db-test", "comprobar_modelo": lambda: None, **settings}):
+            code, out, _ = run("comprobar")
+        writes = [(m, url) for m, url, _ in self.net.calls if m not in ("GET", "HEAD") and "/query" not in url]
+        self.assertEqual(writes, [])
+        self.assertEqual(self.net.ai_requests, [])
+        return code, out
+
+    def test_all_good(self):
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        for expected in ("Base de artículos: 1 pendientes", "Base de clientes: 1", "Telegram: el bot puede avisar",
+                         f"{SITE}: puede crear borradores, cupo de 10 al mes", "DRY_RUN=false", "Todo listo"):
+            self.assertIn(expected, out)
+
+    def test_each_problem_has_its_own_line(self):
+        del self.net.rows["page-1"]["properties"]["Nota"]
+        self.net.rows["page-1"]["properties"]["Keyword"] = {"type": "number"}
+        self.net.break_("GET", "/wp/v2/posts", 401)
+        self.net.break_("GET", "getChat", 400)
+        code, out = self.check(comprobar_modelo=mock.Mock(side_effect=ba.ErrorExplicado("OpenAI no acepta la clave")))
+        self.assertEqual(code, 1)
+        failures = [line for line in out.splitlines() if line.startswith("FALLA")]
+        self.assertEqual(len(failures), 5, out)
+        for expected in ("falta la columna «Nota»", "«Keyword» es de tipo number", "contraseña de aplicación",
+                         "TELEGRAM_CHAT_ID", "OpenAI no acepta la clave"):
+            self.assertIn(expected, "\n".join(failures))
+
+    def test_an_unexpected_error_does_not_stop_the_rest_nor_show_its_text(self):
+        code, out = self.check(notion_revisar_base=mock.Mock(side_effect=ValueError("https://x.example/?token=abc")))
+        self.assertEqual(code, 1)
+        self.assertIn("error inesperado (ValueError)", out)
+        self.assertNotIn("x.example", out)
+        self.assertIn("Telegram: el bot puede avisar", out)
+
+    def test_optional_services(self):
+        code, out = self.check(SERPER_API_KEY="", TELEGRAM_BOT_TOKEN="", TELEGRAM_CHAT_ID="", AI_MODEL="gpt-4o")
+        self.assertEqual(code, 0)
+        for expected in ("Sin SERPER_API_KEY", "Sin Telegram", "2027-01-14"):
+            self.assertIn(expected, out)
+
+    @unittest.skipUnless(os.name == "posix", "file modes")
+    def test_credentials_that_anyone_can_read(self):
+        path = Path(DATA_DIR, "wp.json")
+        path.write_text("{}", encoding="utf-8")
+        for mode, told in ((0o600, False), (0o640, False), (0o644, True)):  # 640 root:agent is what the docs suggest
+            with self.subTest(mode=oct(mode)):
+                path.chmod(mode)
+                self.assertEqual("cualquier usuario" in self.check(WP_CREDENTIALS_FILE=str(path))[1], told)
+
+    def test_secrets_are_never_printed(self):
+        out = self.check()[1]
+        for secret in (ba.NOTION_TOKEN, ba.TELEGRAM_BOT_TOKEN, ba.SERPER_API_KEY, AUTH[1]):
+            self.assertNotIn(secret, out)
 
 
 if __name__ == "__main__":

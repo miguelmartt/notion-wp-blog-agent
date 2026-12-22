@@ -4,6 +4,7 @@ Módulos por responsabilidad:
 
 - cli           órdenes, opciones y código de salida
 - flujo         un artículo de principio a fin y el bucle principal
+- comprobar     orden `comprobar`: configuración y conexiones
 - config        variables de entorno y rutas
 - errores       errores con un mensaje que se puede enseñar
 - red           HTTP con reintentos
