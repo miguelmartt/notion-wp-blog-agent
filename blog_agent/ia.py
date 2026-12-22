@@ -147,7 +147,7 @@ Devuelve un JSON con estas claves exactas:
 - "categoria_sugerida": {categoria}
 - "excerpt": natural 1-2 frases max 160
 - "tags": {tags}
-- "html": cuerpo HTML SOLO con (p, h2, h3, ul, ol, li, strong, em, a con href). Sin atributos salvo href. PROHIBIDO <h1>. Empieza con <p>."""
+- "html": cuerpo HTML SOLO con (p, h2, h3, ul, ol, li, strong, em, a con href). Sin atributos salvo href. Sin corchetes ni URL a la vista. PROHIBIDO <h1>. Empieza con <p>."""
 
     draft = pedir_json(system, user, ESQUEMA_BORRADOR, temperatura=0.7)
     if not contar_palabras(draft.get("html")):
@@ -184,7 +184,7 @@ Checklist (si falla, NO está ok y lo corriges tú):
 1. Longitud y H2/FAQ/vocab/enlaces/CTA según SU guía. Si <{n.minimo} amplías, si >{n.maximo} recortas a {n.objetivo}.
 2. Nada prohibido por SU guía (mayúsculas, FAQ rutina, URL pegada, fórmulas plantilla).
 3. Sin <h1> en el html. Con enlace a {conversion or "la home"} a modo conversión y, si alguna página encaja, 1-2 inline.
-4. Solo etiquetas p, h2, h3, ul, ol, li, strong, em y a (href https a la propia web). Sin atributos ni enlaces externos.
+4. Solo etiquetas p, h2, h3, ul, ol, li, strong, em y a (href https a la propia web). Sin atributos, enlaces externos, corchetes ni URL a la vista.
 
 Devuelve JSON exacto:
 - "ok": true solo si {n.minimo}-{n.tope} palabras Y checklist ok, si no false
