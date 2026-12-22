@@ -10,8 +10,10 @@ _PATRONES_SECRETOS = (
     (re.compile(r"bot\d+:[\w-]+"), "bot<redactado>"),
     (re.compile(r"(?i)\bbearer\s+[\w.~+/=-]+"), "Bearer <redactado>"),
     (re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=]{8,}"), "Basic <redactado>"),
-    # Claves de OpenAI (sk-..., sk-proj-...) y tokens de Notion (secret_..., ntn_...).
+    # Claves de OpenAI y Anthropic (sk-..., sk-ant-...), de Google (AIza...) y
+    # tokens de Notion (secret_..., ntn_...).
     (re.compile(r"\bsk-[\w-]{8,}"), "sk-<redactado>"),
+    (re.compile(r"\bAIza[\w-]{20,}"), "AIza<redactado>"),
     (re.compile(r"\b(?:secret|ntn)_[A-Za-z0-9]{16,}"), "<redactado>"),
     # api_key=..., "X-API-KEY": "...", token: ..., password=...
     (

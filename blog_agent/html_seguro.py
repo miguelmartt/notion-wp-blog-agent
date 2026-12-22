@@ -5,7 +5,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
-from .urls import _sin_www
+from .urls import _sin_www, slug_de
 
 # HTML que se acepta en el cuerpo del borrador; todo lo demás se quita.
 ETIQUETAS_PERMITIDAS = frozenset({"p", "h2", "h3", "ul", "ol", "li", "strong", "em", "a"})
@@ -158,9 +158,10 @@ class _Saneador(HTMLParser):
 
     _BLOQUES = frozenset({"p", "h2", "h3", "ul", "ol"})
 
-    def __init__(self, dominio):
+    def __init__(self, dominio, quitar=()):
         super().__init__(convert_charrefs=True)
         self.dominio = dominio
+        self.quitar = quitar  # href concretos que se dejan en texto (enlaces rotos)
         self.salida = []
         self.pila = []  # [(etiqueta, emitida)]; un <a> no válido queda como ("a", False)
         self.saltar = []  # etiquetas abiertas cuyo contenido se descarta
@@ -241,8 +242,10 @@ class _Saneador(HTMLParser):
         elif not href_permitido(href, self.dominio):
             self.informe["enlaces"] += 1
             self.pila.append(("a", False))
+        elif href.strip() in self.quitar:
+            self.pila.append(("a", False))
         else:
-            self.salida.append('<a href="%s">' % html.escape(href.strip(), quote=True))
+            self.salida.append(f'<a href="{html.escape(href.strip(), quote=True)}">')
             self.pila.append(("a", True))
 
     def handle_startendtag(self, tag, attrs):
@@ -286,10 +289,10 @@ class _Saneador(HTMLParser):
         return "".join(self.salida).strip()
 
 
-def sanear_html(contenido, dominio):
+def sanear_html(contenido, dominio, quitar=()):
     """Sanea el cuerpo HTML del borrador. Devuelve (html_limpio, informe)."""
     contenido = "" if contenido is None else str(contenido)
-    saneador = _Saneador(dominio)
+    saneador = _Saneador(dominio, quitar)
     try:
         saneador.feed(contenido)
         return saneador.resultado(), saneador.informe
@@ -314,7 +317,26 @@ def sanear_borrador(draft, wp_url):
         limpio[campo] = texto_plano(original, tope)
         if limpio[campo] != " ".join(html.unescape(original).split()):
             informe["campos"].append(campo)
+    limpio["slug"] = slug_de(draft.get("slug")) or slug_de(limpio["titulo"]) or "articulo"
     return limpio, informe
+
+
+class _LectorEnlaces(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.hrefs += [valor for nombre, valor in attrs if nombre == "href" and valor]
+
+
+def enlaces(contenido_html):
+    """Los href de un HTML ya saneado, en orden."""
+    lector = _LectorEnlaces()
+    lector.feed(contenido_html)
+    lector.close()
+    return lector.hrefs
 
 
 def resumen_saneado(informe):
@@ -324,11 +346,11 @@ def resumen_saneado(informe):
         quitadas = ", ".join(f"{t}×{n}" for t, n in sorted(informe["etiquetas"].items()))
         partes.append(f"etiquetas quitadas: {quitadas}")
     if informe["enlaces"]:
-        partes.append(f"{informe['enlaces']} enlaces externos, no https o sin href pasados a texto")
+        partes.append(f"enlaces externos, no https o sin href pasados a texto: {informe['enlaces']}")
     if informe["atributos"]:
-        partes.append(f"{informe['atributos']} atributos quitados")
+        partes.append(f"atributos quitados: {informe['atributos']}")
     if informe["otros"]:
-        partes.append(f"{informe['otros']} comentarios/declaraciones/enlaces anidados quitados")
+        partes.append(f"comentarios, declaraciones o enlaces anidados quitados: {informe['otros']}")
     if informe["campos"]:
         partes.append("texto saneado en: " + ", ".join(informe["campos"]))
     return "; ".join(partes)
