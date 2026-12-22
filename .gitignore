@@ -1,9 +1,13 @@
-.env
+# The files with your keys, and any copy of them (.env.local, wp_credentials.json.bak...)
+.env*
+*.env
+!.env.example
+wp_credentials*
+!wp_credentials.example.json
 venv/
 __pycache__/
 *.pyc
 .ruff_cache/
-wp_credentials.json
 *.log
 /tmp/
 # What the agent writes when DATA_DIR is not set
