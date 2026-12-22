@@ -17,6 +17,12 @@ ETIQUETAS_SIN_CONTENIDO = frozenset({
 # Tope de los campos de texto plano del borrador.
 TOPES_CAMPOS = {"titulo": 160, "meta_titulo": 70, "meta_descripcion": 170, "excerpt": 320}
 
+# WordPress no se queda en el HTML: ejecuta lo que va entre corchetes (un shortcode puede
+# ser un vídeo, un formulario o lo que haya puesto un plugin) e incrusta la página de una
+# URL suelta. Los corchetes pasan a paréntesis y las URL pierden el https://.
+_SIN_CORCHETES = str.maketrans("[]", "()")
+_ESQUEMA_URL = re.compile(r"(?<!\w)\w*:/{2,}")
+
 # Contenido que no es texto útil al extraer texto de una página.
 _SALTAR_TEXTO = frozenset({
     "script", "style", "nav", "footer", "header", "noscript", "form",
@@ -115,9 +121,9 @@ def contar_palabras(contenido_html):
 
 
 def texto_plano(valor, tope):
-    """Campo de texto (título, extracto, meta, tag): sin etiquetas ni < >, sin caracteres
-    de control, espacios colapsados y como mucho `tope` caracteres (cortando por palabra)."""
-    texto = html_a_texto("" if valor is None else str(valor))
+    """Campo de texto (título, extracto, meta, tag): sin etiquetas ni < >, sin corchetes, sin
+    caracteres de control y como mucho `tope` caracteres (cortando por palabra)."""
+    texto = html_a_texto("" if valor is None else str(valor)).translate(_SIN_CORCHETES)
     texto = "".join(c for c in texto if c.isprintable() and c not in "<>")
     texto = " ".join(texto.split())
     if len(texto) > tope:
@@ -144,7 +150,7 @@ def href_permitido(href, dominio):
 
 
 def nuevo_informe():
-    return {"etiquetas": {}, "atributos": 0, "enlaces": 0, "otros": 0, "h1": 0, "campos": []}
+    return {"etiquetas": {}, "atributos": 0, "enlaces": 0, "otros": 0, "incrustados": 0, "h1": 0, "campos": []}
 
 
 class _Saneador(HTMLParser):
@@ -245,7 +251,8 @@ class _Saneador(HTMLParser):
         elif href.strip() in self.quitar:
             self.pila.append(("a", False))
         else:
-            self.salida.append(f'<a href="{html.escape(href.strip(), quote=True)}">')
+            destino = href.strip().replace("[", "%5B").replace("]", "%5D")
+            self.salida.append(f'<a href="{html.escape(destino, quote=True)}">')
             self.pila.append(("a", True))
 
     def handle_startendtag(self, tag, attrs):
@@ -286,7 +293,20 @@ class _Saneador(HTMLParser):
     def resultado(self):
         self.close()
         self._cerrar_desde(0)
-        return "".join(self.salida).strip()
+        return "".join(self.salida)
+
+
+def _sin_incrustados(limpio, informe):
+    """Desactiva los shortcodes y las URL sueltas del texto. `limpio` ya solo tiene etiquetas nuestras.
+
+    Va al final porque al quitar etiquetas se pueden juntar dos trozos inofensivos.
+    """
+    partes = re.split("(<[^<>]*>)", limpio)
+    for i in range(0, len(partes), 2):  # en las impares van las etiquetas
+        texto, urls = _ESQUEMA_URL.subn("", partes[i])
+        informe["incrustados"] += urls + texto.count("[")
+        partes[i] = texto.translate(_SIN_CORCHETES)
+    return "".join(partes).strip()
 
 
 def sanear_html(contenido, dominio, quitar=()):
@@ -295,13 +315,14 @@ def sanear_html(contenido, dominio, quitar=()):
     saneador = _Saneador(dominio, quitar)
     try:
         saneador.feed(contenido)
-        return saneador.resultado(), saneador.informe
+        limpio, informe = saneador.resultado(), saneador.informe
     except Exception:
         # Si el parser no puede, todo como texto escapado: nunca HTML sin sanear.
         informe = nuevo_informe()
         informe["otros"] += 1
         texto = html.escape(contenido, quote=False).strip()
-        return (f"<p>{texto}</p>" if texto else ""), informe
+        limpio = f"<p>{texto}</p>" if texto else ""
+    return _sin_incrustados(limpio, informe), informe
 
 
 def sanear_borrador(draft, wp_url):
@@ -315,8 +336,8 @@ def sanear_borrador(draft, wp_url):
     for campo, tope in TOPES_CAMPOS.items():
         original = "" if draft.get(campo) is None else str(draft.get(campo))
         limpio[campo] = texto_plano(original, tope)
-        if limpio[campo] != " ".join(html.unescape(original).split()):
-            informe["campos"].append(campo)
+        if limpio[campo] != " ".join(html.unescape(original).translate(_SIN_CORCHETES).split()):
+            informe["campos"].append(campo)  # un «[2026]» en el título no es para alarmarse
     limpio["slug"] = slug_de(draft.get("slug")) or slug_de(limpio["titulo"]) or "articulo"
     return limpio, informe
 
@@ -347,6 +368,8 @@ def resumen_saneado(informe):
         partes.append(f"etiquetas quitadas: {quitadas}")
     if informe["enlaces"]:
         partes.append(f"enlaces externos, no https o sin href pasados a texto: {informe['enlaces']}")
+    if informe["incrustados"]:
+        partes.append(f"corchetes o URL sueltas que WordPress podría ejecutar o incrustar: {informe['incrustados']}")
     if informe["atributos"]:
         partes.append(f"atributos quitados: {informe['atributos']}")
     if informe["otros"]:

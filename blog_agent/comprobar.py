@@ -138,9 +138,9 @@ def ejecutar():
         apuntar([(OK, "Serper: hay clave (solo se puede probar gastando una búsqueda)")])
     else:
         apuntar([(AVISO, "Sin SERPER_API_KEY: los artículos se escriben sin investigar en Google")])
-    if config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
+    if config.TELEGRAM_BOT_TOKEN:
         apuntar(_telegram())
-    elif not (config.TELEGRAM_BOT_TOKEN or config.TELEGRAM_CHAT_ID):
+    else:
         apuntar([(AVISO, "Sin Telegram: no llegarán avisos, mira Notion y el log")])
     print("\nTodo listo." if todo_bien else "\nHay cosas que arreglar: lo marcado como FALLA.")
     return todo_bien

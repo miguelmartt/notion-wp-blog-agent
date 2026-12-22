@@ -22,6 +22,13 @@ def _positivo(texto):
     return int(texto)
 
 
+def _no_vacio(texto):
+    """`--articulo "$X"` con X sin valor no puede acabar procesando todos."""
+    if not texto.strip():
+        raise argparse.ArgumentTypeError("está vacío")
+    return texto
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="blog_automation.py",
@@ -33,7 +40,9 @@ def _parser():
         "orden", nargs="?", default="procesar", choices=["procesar", "comprobar", "demo", "costes"],
         metavar="orden", help="qué hacer (abajo)",
     )
-    parser.add_argument("--articulo", metavar="ENLACE", help="procesa solo ese artículo: su enlace de Notion o su id")
+    parser.add_argument(
+        "--articulo", type=_no_vacio, metavar="ENLACE", help="procesa solo ese artículo: su enlace de Notion o su id"
+    )
     parser.add_argument("--limite", type=_positivo, metavar="N", help="como mucho N artículos en esta ejecución")
     parser.add_argument("--dry-run", action="store_true", help="simula aunque .env diga DRY_RUN=false")
     parser.add_argument("--regenerar", action="store_true", help="no usa el borrador guardado: vuelve a pagar")

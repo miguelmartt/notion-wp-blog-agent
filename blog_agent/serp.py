@@ -1,5 +1,6 @@
 """Investigación SERP: Google vía Serper, más descarga y limpieza de cada página."""
 
+import codecs
 import ipaddress
 import re
 import socket
@@ -25,6 +26,10 @@ DESCARGA_MAX_REDIRECCIONES = 3
 DESCARGA_USER_AGENT = "Mozilla/5.0 (compatible; research-fetcher/1.0)"
 # Con menos texto que esto no es una fuente: página vacía, aviso de cookies, solo JavaScript...
 MIN_CARACTERES_FUENTE = 300
+# Las que usan las webs. Python trae otras, como punycode, que con una página grande no acaban nunca.
+_CODIFICACIONES = re.compile(
+    "utf-8|utf-16.*|ascii|iso8859-.*|cp125.|cp866|koi8-.|mac-roman|gb.*|big5|shift_jis|euc_..|iso2022_jp"
+)
 
 
 def _google(consulta, cuantos):
@@ -148,12 +153,15 @@ def validar_url_publica(url):
 
 
 def _codificacion(respuesta, datos):
-    """Charset de la cabecera o del <meta> (primeros 4 KB); utf-8 si no hay."""
+    """Charset de la cabecera o del <meta> (primeros 4 KB); utf-8 si no hay o no es de los normales."""
     m = re.search(r"charset=[\"']?([\w.:-]{1,40})", respuesta.headers.get("Content-Type", ""), re.I)
-    if m:
-        return m.group(1)
-    m = re.search(rb"<meta[^>]{0,200}charset=[\"']?([\w.:-]{1,40})", bytes(datos[:4096]), re.I)
-    return m.group(1).decode("ascii") if m else "utf-8"
+    if not m:
+        m = re.search(r"<meta[^>]{0,200}charset=[\"']?([\w.:-]{1,40})", datos[:4096].decode("latin-1"), re.I)
+    try:
+        nombre = codecs.lookup(m.group(1)).name if m else ""
+    except (LookupError, ValueError):
+        nombre = ""
+    return nombre if _CODIFICACIONES.fullmatch(nombre) else "utf-8"
 
 
 def _descargar_html(url, limite):
@@ -227,11 +235,7 @@ def descargar_texto_url(url, max_chars=4000):
         log.warning("No pude descargar %s (%s: %s)", url, type(e).__name__, str(e)[:200])
         return ""
     datos, codificacion = resultado["datos"]
-    try:
-        contenido = datos.decode(codificacion, errors="replace")
-    except (LookupError, ValueError):
-        contenido = datos.decode("utf-8", errors="replace")
-    return html_a_texto(contenido, max_chars=max_chars)
+    return html_a_texto(datos.decode(codificacion, errors="replace"), max_chars=max_chars)
 
 
 def _host_de(url):

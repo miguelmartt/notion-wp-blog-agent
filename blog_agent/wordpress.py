@@ -2,6 +2,7 @@
 
 import html
 import json
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -217,11 +218,12 @@ def enlaces_rotos(urls):
 
 
 def wp_buscar_borrador(wp_url, auth, slug, titulo):
-    """El borrador con ese slug y ese título, si existe: el de una subida que se cortó."""
-    borradores = _leer(
-        wp_url, "posts", auth, slug=slug, status="draft", context="edit", _fields="id,title,meta"
-    )
-    return next((p for p in borradores if html.unescape(p["title"]["raw"]) == titulo), None)
+    """La entrada con ese slug y ese título, si existe: la de una subida que se cortó.
+
+    En cualquier estado: puede que alguien ya la haya programado o publicado.
+    """
+    entradas = _leer(wp_url, "posts", auth, slug=slug, status="any", context="edit", _fields="id,title,meta")
+    return next((p for p in entradas if html.unescape(p["title"]["raw"]) == titulo), None)
 
 
 def _post_entrada(wp_url, auth, cuerpo):
@@ -249,25 +251,27 @@ def _id_de(respuesta):
 
 
 def _crear_borrador(wp_url, auth, cuerpo):
-    """Crea la entrada sin arriesgarse a dejar dos: ante la duda, busca antes de repetir."""
-    for _ in range(2):
+    """Crea la entrada sin arriesgarse a dejar dos.
+
+    Si no se sabe si ha llegado a crearse, la busca y no la vuelve a mandar: una web lenta
+    puede estar terminándola todavía. La siguiente ejecución la buscará otra vez.
+    """
+    r = _post_entrada(wp_url, auth, cuerpo)
+    if r is not None and r.status_code in (401, 403) and "author" in cuerpo:
+        log.warning("%s no deja firmar con ese autor (%s): uso el de la cuenta.", _host(wp_url), r.status_code)
+        cuerpo = {campo: valor for campo, valor in cuerpo.items() if campo != "author"}
         r = _post_entrada(wp_url, auth, cuerpo)
-        if r is not None and r.status_code in (401, 403) and "author" in cuerpo:
-            log.warning("%s no deja firmar con ese autor (%s): uso el de la cuenta.", _host(wp_url), r.status_code)
-            cuerpo = {campo: valor for campo, valor in cuerpo.items() if campo != "author"}
-            r = _post_entrada(wp_url, auth, cuerpo)
-        if r is None:
+    if r is None:
+        for espera in red.ESPERAS:
+            time.sleep(espera)
             creado = wp_buscar_borrador(wp_url, auth, cuerpo["slug"], cuerpo["title"])
             if creado:
                 return creado
-            continue
-        if r.status_code < 400:
-            return r.json()
-        log.error("WordPress rechaza el borrador (%s): %s", r.status_code, r.text[:1000])
-        raise ErrorExplicado(
-            f"{_host(wp_url)} rechaza el borrador ({r.status_code})", temporal=r.status_code == 429
-        )
-    raise ErrorExplicado(f"{_host(wp_url)} no responde al crear el borrador", temporal=True)
+        raise ErrorExplicado(f"{_host(wp_url)} no ha confirmado si ha creado el borrador", temporal=True)
+    if r.status_code < 400:
+        return r.json()
+    log.error("WordPress rechaza el borrador (%s): %s", r.status_code, r.text[:1000])
+    raise ErrorExplicado(f"{_host(wp_url)} rechaza el borrador ({r.status_code})", temporal=r.status_code == 429)
 
 
 def _guardar_meta(wp_url, auth, post, draft):
@@ -314,7 +318,17 @@ def wp_publish_draft(wp_url, auth, draft, category_id=None, tag_ids=None, author
         cuerpo["tags"] = tag_ids
     if author_id:
         cuerpo["author"] = author_id
-    post = _crear_borrador(wp_url, auth, cuerpo)
+    return _rematar_alta(wp_url, auth, _crear_borrador(wp_url, auth, cuerpo), draft)
+
+
+def wp_retomar_borrador(wp_url, auth, slug, draft):
+    """Si una subida anterior se cortó sin respuesta pero llegó a crear el borrador, lo
+    termina y devuelve lo mismo que wp_publish_draft. Si no, None."""
+    post = wp_buscar_borrador(wp_url, auth, slug, draft["titulo"])
+    return _rematar_alta(wp_url, auth, post, draft) if post else None
+
+
+def _rematar_alta(wp_url, auth, post, draft):
     enlace = f"{wp_url}/wp-admin/post.php?post={post['id']}&action=edit"
     return enlace, _guardar_meta(wp_url, auth, post, draft)
 

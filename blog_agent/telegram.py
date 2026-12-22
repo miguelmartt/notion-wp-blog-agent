@@ -34,16 +34,19 @@ def avisar_telegram(texto):
 
 
 def avisar_una_vez(texto, horas=24):
-    """Para fallos que darían el mismo aviso en cada ejecución: como mucho uno al día."""
+    """Para fallos que darían el mismo aviso en cada ejecución: como mucho uno al día.
+
+    `horas` llega hasta una semana, que es lo que se recuerda un aviso.
+    """
     texto = redactar_secretos(texto)
     fichero = os.path.join(config.DATA_DIR, ".avisos.json")
     ahora = time.time()
     try:
         with open(fichero, encoding="utf-8") as f:
-            recientes = {t: cuando for t, cuando in json.load(f).items() if ahora - cuando < horas * 3600}
+            recientes = {t: cuando for t, cuando in json.load(f).items() if ahora - cuando < 7 * 86400}
     except (OSError, ValueError, AttributeError, TypeError):
         recientes = {}
-    if texto in recientes:
+    if ahora - recientes.get(texto, 0) < horas * 3600:
         return
     if avisar_telegram(texto):
         recientes[texto] = ahora

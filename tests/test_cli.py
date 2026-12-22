@@ -39,7 +39,7 @@ def run_process(*argv, cwd=None, **env):
 
 class OrderTests(unittest.TestCase):
     def test_bad_arguments(self):
-        for argv in (["publicar"], ["--limite", "0"], ["--limite", "x"], ["--nada"]):
+        for argv in (["publicar"], ["--limite", "0"], ["--limite", "x"], ["--nada"], ["--articulo", ""]):
             with self.subTest(argv=argv):
                 self.assertEqual(run(*argv)[0], 2)
 
@@ -115,10 +115,10 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(len(ba.avisos), 1)
 
     def test_everything_missing_is_told_at_once_with_exit_code_2(self):
-        result = run_process(TELEGRAM_CHAT_ID="1", WP_CREDENTIALS_FILE="missing.json", AI_MAX_TOKENS="lots")
+        result = run_process(WP_CREDENTIALS_FILE="missing.json", AI_MAX_TOKENS="lots", AI_EFFORT="huge")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        for name in ("NOTION_TOKEN", "NOTION_ARTICULOS_DB_ID", "OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN",
-                     "missing.json", "AI_MAX_TOKENS", "comprobar"):
+        for name in ("NOTION_TOKEN", "NOTION_ARTICULOS_DB_ID", "OPENAI_API_KEY", "missing.json",
+                     "AI_MAX_TOKENS", "AI_EFFORT", "comprobar"):
             self.assertIn(name, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 

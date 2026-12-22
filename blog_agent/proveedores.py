@@ -3,12 +3,15 @@
 `pedir_json` manda las instrucciones con un esquema y devuelve el diccionario. Cada
 proveedor avisa a su manera de que ha cortado, se ha negado o no puede seguir: aquí
 todo acaba en un ErrorExplicado.
+
+Una respuesta que se corta puede haberse cobrado, así que esa llamada no se repite sola.
+Solo se reintenta lo que seguro que no se ha llegado a escribir (ver `_llamar`).
 """
 
 import json
 import re
 
-from . import config, costes
+from . import config, costes, red
 from .errores import ErrorExplicado
 from .secretos import log
 
@@ -52,7 +55,8 @@ def pedir_json(sistema, usuario, esquema, temperatura=None):
         try:
             datos = parse_json_robusto(pedir(sistema, usuario, esquema, temperatura, tope))
             if isinstance(datos, dict):
-                return datos
+                # Sin medios emojis (\ud83d a secas): no se pueden guardar ni mandar a ningún sitio.
+                return json.loads(json.dumps(datos, ensure_ascii=False).encode("utf-8", "ignore"))
             motivo = "no es un objeto JSON"
         except _Cortada as e:
             motivo = str(e)
@@ -70,37 +74,67 @@ def pedir_json(sistema, usuario, esquema, temperatura=None):
 
 def comprobar_modelo():
     """Pregunta por el modelo, sin gastar tokens. Lanza ErrorExplicado si no se puede usar."""
-    with _errores_claros():
-        cliente = _cliente_anthropic() if config.AI_PROVIDER == "anthropic" else _cliente_openai()
-        cliente.models.retrieve(config.AI_MODEL)
+    cliente = _cliente_anthropic() if config.AI_PROVIDER == "anthropic" else _cliente_openai()
+    _llamar(lambda: cliente.models.retrieve(config.AI_MODEL), gratis=True)
 
 
-class _errores_claros:
-    """Convierte los errores de las librerías en uno que diga qué hay que arreglar."""
+def _llamar(hacer, opcionales=(), gratis=False):
+    """Hace una llamada a la IA y explica sus fallos.
 
-    def __enter__(self):
-        return self
+    Las librerías van sin sus reintentos porque repiten también lo que se queda sin
+    respuesta, y eso puede pagarse dos veces. Aquí solo se repite lo que el proveedor
+    ha rechazado o no ha llegado a recibir, o todo si preguntar es `gratis`.
+    `opcionales` son las opciones que se pueden dejar de mandar si el modelo no las admite.
+    """
+    intento = 0
+    while True:
+        try:
+            return hacer()
+        except Exception as e:
+            if getattr(e, "status_code", None) == 400 and _adaptar(e, opcionales):
+                continue
+            fallo, repetir = _explicar(e, gratis)
+            if not fallo:
+                raise
+            if not (repetir and red.esperar(config.AI_MODEL, fallo, intento, getattr(e, "response", None))):
+                raise fallo from e
+        intento += 1
 
-    def __exit__(self, tipo, e, traza):
-        codigo = getattr(e, "status_code", None)
-        # Las dos librerías tienen APIConnectionError (y su hija APITimeoutError), sin código.
-        if codigo is None and not any(t.__name__ == "APIConnectionError" for t in getattr(tipo, "__mro__", ())):
-            return False
-        raise _explicar(codigo, e) from e
+
+# Anthropic puede fallar con la respuesta ya abierta: el código HTTP es un 200 y manda el tipo.
+_CODIGO_DE = {"overloaded_error": 529, "api_error": 500, "timeout_error": 504, "rate_limit_error": 429}
+_SIN_SALDO = re.compile("insufficient_quota|credit balance|api usage limits|billing_hard_limit")
 
 
-def _explicar(codigo, e):
-    """Casi todos son de la cuenta o del servicio y no han generado nada: se para la
+def _es(e, *nombres):
+    """Las dos librerías llaman igual a sus errores, y así no hace falta tenerlas instaladas."""
+    return any(clase.__name__ in nombres for clase in type(e).__mro__)
+
+
+def _a_medias(e):
+    motivo = f"{config.AI_NOMBRE} no ha terminado de responder ({type(e).__name__}) y puede haberlo cobrado"
+    return ErrorExplicado(motivo, detiene=True)
+
+
+def _explicar(e, gratis=False):
+    """(ErrorExplicado, si se puede repetir ya). Sin ErrorExplicado si `e` no es de la librería.
+
+    Casi todos son de la cuenta o del servicio y no han generado nada: se para la
     ejecución y el artículo sigue en Pendiente. Del texto original no se enseña nada:
     puede llevar parte de la clave.
     """
-    ia, detalle = config.AI_NOMBRE, str(e).lower()
+    ia, detalle, repetir = config.AI_NOMBRE, str(e).lower(), False
+    codigo, tipo = getattr(e, "status_code", None), getattr(e, "type", None)
+    if codigo == 200 or tipo == "timeout_error":
+        codigo = _CODIGO_DE.get(tipo, 500)
     if codigo is None:
-        # Con el tiempo agotado, la respuesta puede haberse cobrado: eso no se repite solo.
-        cobrada = type(e).__name__ == "APITimeoutError"
-        return ErrorExplicado(f"{ia} no responde ({type(e).__name__})", detiene=True, temporal=not cobrada)
-    if codigo == 402 or "insufficient_quota" in detalle or "credit balance" in detalle:
-        motivo = f"No queda saldo en {ia}"
+        if not _es(e, "APIConnectionError", "TransportError"):
+            return None, False
+        if not (gratis or _es(e.__cause__, "ConnectError", "ConnectTimeout", "PoolTimeout")):
+            return _a_medias(e), False
+        motivo, repetir = f"{ia} no responde ({type(e).__name__})", True
+    elif codigo == 402 or _SIN_SALDO.search(detalle):
+        motivo = f"No queda saldo en {ia}, o has llegado a tu límite de gasto"
     elif codigo == 401 or "api key not valid" in detalle:
         motivo = f"{ia} no acepta la clave: revisa {config.AI_VAR_CLAVE}"
     elif codigo == 403:
@@ -108,12 +142,16 @@ def _explicar(codigo, e):
     elif codigo == 404:
         motivo = f"{ia} no tiene el modelo {config.AI_MODEL}: revisa {config.AI_VAR_MODELO}"
     elif codigo == 429:
-        motivo = f"{ia} ha llegado al límite de peticiones de tu cuenta"
-    elif codigo >= 500:
-        motivo = f"{ia} está fallando ahora ({codigo})"
+        motivo, repetir = f"{ia} ha llegado al límite de peticiones de tu cuenta", True
+    elif codigo in (408, 504, 524) and not gratis:  # se le ha acabado el tiempo escribiendo
+        return _a_medias(e), False
+    elif codigo >= 500 or codigo in (408, 409):
+        motivo, repetir = f"{ia} está fallando ahora ({codigo})", True
     else:
-        return ErrorExplicado(f"{ia} no acepta la petición ({codigo}): mira el log")
-    return ErrorExplicado(motivo, detiene=True, temporal=True)
+        return ErrorExplicado(f"{ia} no acepta la petición ({codigo}): mira el log"), False
+    cabeceras = getattr(getattr(e, "response", None), "headers", {})
+    repetir = repetir and cabeceras.get("x-should-retry") != "false"
+    return ErrorExplicado(motivo, detiene=True, temporal=True), repetir
 
 
 def _falta_libreria(nombre, fichero):
@@ -131,7 +169,7 @@ def _cliente_openai():
         except ImportError:
             raise _falta_libreria("openai", "requirements.txt") from None
         base = {"base_url": GEMINI_URL} if config.AI_PROVIDER == "gemini" else {}
-        openai_client = OpenAI(api_key=config.AI_API_KEY, **base)
+        openai_client = OpenAI(api_key=config.AI_API_KEY, max_retries=0, **base)
     return openai_client
 
 
@@ -141,7 +179,7 @@ def _formato(esquema):
     return {"type": "json_object"}
 
 
-def _adaptar(e):
+def _adaptar(e, opcionales):
     """Apunta la opción que el modelo rechaza, para no volver a mandarla. False si no es eso.
 
     Cada modelo admite unas: los que razonan no quieren temperature, y otros
@@ -150,11 +188,11 @@ def _adaptar(e):
     detalle = f"{getattr(e, 'param', '')} {e}".lower()
     for pista, opciones in (
         (r"temperature", ("temperature",)),
-        (r"reasoning", ("reasoning_effort",)),
+        (r"reasoning|effort", ("reasoning_effort",)),
         (r"max_(completion_)?tokens", ("max_completion_tokens",)),
         (r"response_format|json_schema", ("json_schema", "response_format")),
     ):
-        nueva = next((o for o in opciones if o not in _no_admite), None)
+        nueva = next((o for o in opciones if o in opcionales and o not in _no_admite), None)
         if nueva and re.search(pista, detalle):
             log.info("%s no admite %s: sigo sin mandarlo.", config.AI_MODEL, nueva)
             _no_admite.add(nueva)
@@ -164,34 +202,32 @@ def _adaptar(e):
 
 def _openai(sistema, usuario, esquema, temperatura, tope):
     cliente = _cliente_openai()
-    while True:
+
+    def pedir():
         opciones = {"response_format": _formato(esquema), "max_completion_tokens": tope}
         if config.AI_PROVIDER == "openai" and temperatura is not None:
             opciones["temperature"] = temperatura
         if config.AI_EFFORT:
             opciones["reasoning_effort"] = config.AI_EFFORT
-        try:
-            with _errores_claros():
-                r = cliente.chat.completions.create(
-                    model=config.AI_MODEL,
-                    messages=[{"role": "system", "content": sistema}, {"role": "user", "content": usuario}],
-                    **{nombre: valor for nombre, valor in opciones.items() if nombre not in _no_admite},
-                )
-            break
-        except ErrorExplicado as e:
-            if getattr(e.__cause__, "status_code", None) != 400 or not _adaptar(e.__cause__):
-                raise
+        return cliente.chat.completions.create(
+            model=config.AI_MODEL,
+            messages=[{"role": "system", "content": sistema}, {"role": "user", "content": usuario}],
+            **{nombre: valor for nombre, valor in opciones.items() if nombre not in _no_admite},
+        )
+
+    r = _llamar(pedir, ("temperature", "reasoning_effort", "max_completion_tokens", "json_schema", "response_format"))
     _sumar_openai(r)
-    eleccion = r.choices[0]
-    if isinstance(getattr(eleccion.message, "refusal", None), str):
+    eleccion = (getattr(r, "choices", None) or [None])[0]
+    mensaje, final = getattr(eleccion, "message", None), getattr(eleccion, "finish_reason", None)
+    if getattr(mensaje, "refusal", None):
         raise ErrorExplicado(f"{config.AI_NOMBRE} se ha negado a escribir este artículo")
-    if eleccion.finish_reason == "content_filter":
+    if final == "content_filter":
         raise ErrorExplicado(f"El filtro de contenido de {config.AI_NOMBRE} ha bloqueado este artículo")
-    if eleccion.finish_reason == "length":
+    if final == "length":
         raise _Cortada(f"no cabe en {tope} tokens, sube AI_MAX_TOKENS")
-    if not eleccion.message.content:
+    if not getattr(mensaje, "content", None):
         raise _Cortada("está vacía")
-    return eleccion.message.content
+    return mensaje.content
 
 
 def _numero(valor):
@@ -217,24 +253,38 @@ def _cliente_anthropic():
             from anthropic import Anthropic
         except ImportError:
             raise _falta_libreria("anthropic", "requirements-anthropic.txt") from None
-        anthropic_client = Anthropic(api_key=config.AI_API_KEY)
+        anthropic_client = Anthropic(api_key=config.AI_API_KEY, max_retries=0)
     return anthropic_client
 
 
 def _anthropic(sistema, usuario, esquema, temperatura, tope):
-    # Sin temperature: los modelos actuales no la admiten.
-    salida = {"format": {"type": "json_schema", "schema": esquema}}
-    if config.AI_EFFORT:
-        salida["effort"] = config.AI_EFFORT
-    with _errores_claros():
-        with _cliente_anthropic().messages.stream(
-            model=config.AI_MODEL,
-            max_tokens=tope,
-            system=sistema,
-            messages=[{"role": "user", "content": usuario}],
-            output_config=salida,
-        ) as flujo:
-            m = flujo.get_final_message()
+    cliente = _cliente_anthropic()
+
+    def pedir():
+        # Sin temperature: los modelos actuales no la admiten.
+        salida = {"format": {"type": "json_schema", "schema": esquema}}
+        if config.AI_EFFORT and "reasoning_effort" not in _no_admite:
+            salida["effort"] = config.AI_EFFORT
+        empezada = False
+        try:
+            with cliente.messages.stream(
+                model=config.AI_MODEL,
+                max_tokens=tope,
+                system=sistema,
+                messages=[{"role": "user", "content": usuario}],
+                output_config=salida,
+            ) as flujo:
+                for _ in flujo:
+                    empezada = True
+                if empezada:
+                    return flujo.get_final_message()
+        except Exception as e:
+            if empezada:
+                raise _a_medias(e) from e
+            raise
+        raise _Cortada("está vacía")
+
+    m = _llamar(pedir, ("reasoning_effort",))
     uso = m.usage
     costes.actual.sumar(
         config.AI_MODEL,

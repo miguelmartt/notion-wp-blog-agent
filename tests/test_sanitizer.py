@@ -197,6 +197,18 @@ class SanitizerBehaviourTests(SafeOutputMixin, unittest.TestCase):
         self.assertEqual(output, "<p>&lt;script&gt;alert(1)&lt;/script&gt; &amp; á &lt;b&gt;</p>")
         self.assertEqual(ba.resumen_saneado(informe), "")
 
+    def test_shortcodes_and_bare_urls_are_disarmed(self):
+        for raw, clean in (
+            ("<p>[<b>em</b>bed]https://evil.example/x[/embed]</p>", "<p>(embed)evil.example/x(/embed)</p>"),
+            ("<p>ht<i>tps</i>://evil.example/x</p>", "<p>evil.example/x</p>"),
+            ("<p>&#91;insert_php&#93;</p>", "<p>(insert_php)</p>"),
+        ):
+            with self.subTest(raw=raw):
+                out, report = ba.sanear_html(raw, DOMAIN)
+                self.assertEqual(out, clean)
+                self.assertIn("corchetes o URL sueltas", ba.resumen_saneado(report))
+        self.assertIn("/%5Bx%5D", ba.sanear_html(f'<a href="https://{DOMAIN}/[x]">a</a>', DOMAIN)[0])
+
     def test_h1_is_dropped_silently(self):
         output, informe = sanitize("<h1>Título</h1><p>Cuerpo</p>")
         self.assertEqual(output, "<p>Cuerpo</p>")

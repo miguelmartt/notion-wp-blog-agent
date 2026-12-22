@@ -26,7 +26,7 @@ except ImportError:
 
 
 class ProviderTestCase(unittest.TestCase):
-    """``answers`` are (status, body); the requests that arrive are kept in ``self.sent``."""
+    """``answers`` are (status, body[, headers]) or an exception; the requests that arrive are kept in ``self.sent``."""
 
     settings = {}
 
@@ -35,7 +35,10 @@ class ProviderTestCase(unittest.TestCase):
 
         def server(request):
             self.sent.append(json.loads(request.content) if request.content else request.url.path)
-            return self.respond(*answers.pop(0))
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return self.respond(*answer)
 
         settings = {**self.settings, "AI_MAX_TOKENS": 4000, "_no_admite": set(), **self.client(server), **settings}
         with mock.patch.multiple(ba, **{k: v for k, v in settings.items() if k != "call"}):
@@ -54,6 +57,23 @@ class ProviderTestCase(unittest.TestCase):
         # The account or the service: nothing was generated, so the next run may try again for free.
         self.assertEqual(raised.exception.temporal, stops)
 
+    def assert_maybe_billed(self, answer):
+        """The model may have been writing: one request, the run stops and a person decides."""
+        with self.assertRaisesRegex(ba.ErrorExplicado, "puede haberlo cobrado") as raised:
+            self.ask([answer, self.good()])
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(raised.exception.detiene)
+        self.assertFalse(raised.exception.temporal)
+
+    def assert_retried(self, refusal):
+        """Surely not billed: asked again in the same run and, if it goes on, in the next one."""
+        self.assertEqual(self.ask([refusal, self.good()]), ANSWER)
+        self.assertEqual(len(self.sent), 2)
+        with self.assertRaises(ba.ErrorExplicado) as raised:
+            self.ask([refusal] * 9)
+        self.assertEqual(len(self.sent), 4)
+        self.assertTrue(raised.exception.detiene and raised.exception.temporal)
+
 
 @unittest.skipUnless(openai, "openai is not installed")
 class OpenAITests(ProviderTestCase):
@@ -64,8 +84,8 @@ class OpenAITests(ProviderTestCase):
         http = httpx.Client(transport=httpx.MockTransport(server))
         return {"openai_client": openai.OpenAI(api_key="sk-test", http_client=http, max_retries=0)}
 
-    def respond(self, status, body):
-        return httpx.Response(status, json=body)
+    def respond(self, status, body, headers=None):
+        return httpx.Response(status, json=body, headers=headers)
 
     def good(self, content=None, finish="stop", usage=None, **message):
         content = json.dumps(ANSWER) if content is None else content
@@ -109,8 +129,9 @@ class OpenAITests(ProviderTestCase):
         self.assertEqual(self.sent[0]["reasoning_effort"], "low")
 
     def test_a_truncated_or_broken_answer_is_asked_again_with_more_room(self):
-        for first in (self.good('{"ok": true, "html', finish="length"), self.good('{"ok": tru'), self.good("")):
-            with self.subTest(first=first[1]["choices"][0]):
+        no_choices = [(200, {**self.good()[1], "choices": choices}) for choices in ([], None)]
+        for first in (self.good('{"ok": true, "html', finish="length"), self.good('{"ok": tru'), self.good(""), *no_choices):
+            with self.subTest(first=first[1]["choices"]):
                 self.assertEqual(self.ask([first, self.good()]), ANSWER)
                 self.assertEqual([s["max_completion_tokens"] for s in self.sent], [4000, 32000])
                 self.assertEqual(self.spent.salida, 400)  # both were paid for
@@ -126,26 +147,48 @@ class OpenAITests(ProviderTestCase):
             (self.bad(403, message="Project does not have access"), "permiso"),
             (self.bad(404, message="The model does not exist"), "OPENAI_MODEL"),
             (self.bad(429, message="You exceeded your current quota", code="insufficient_quota"), "saldo"),
-            (self.bad(429, message="Rate limit reached"), "límite de peticiones"),
-            (self.bad(500, message="x"), "está fallando"),
         ):
             with self.subTest(reason=reason):
                 self.assert_explained([answer], reason, True)
+                self.assertEqual(len(self.sent), 1)
 
-    def test_connection_problems(self):
-        # A timeout may have been billed: that one is not repeated on its own.
-        for failure, free in ((httpx.ConnectError("x"), True), (httpx.ReadTimeout("x"), False)):
+    def test_what_was_surely_not_billed_is_retried(self):
+        for refusal in (self.bad(429, message="Rate limit reached"), self.bad(500), self.bad(503), self.bad(409),
+                        httpx.ConnectError("x"), httpx.ConnectTimeout("x")):
+            with self.subTest(refusal=refusal):
+                self.assert_retried(refusal)
+
+    def test_what_may_have_been_billed_is_not(self):
+        for failure in (httpx.ReadTimeout("x"), httpx.RemoteProtocolError("cut"), self.bad(504), self.bad(524), self.bad(408)):
             with self.subTest(failure=failure):
-                with self.assertRaisesRegex(ba.ErrorExplicado, "OpenAI no responde") as raised:
-                    self.ask([], **self.client(mock.Mock(side_effect=failure)))
-                self.assertTrue(raised.exception.detiene)
-                self.assertEqual(raised.exception.temporal, free)
+                self.assert_maybe_billed(failure)
+
+    def test_the_libraries_do_not_retry_on_their_own(self):
+        # They would repeat timeouts too, and each one may be an article paid for.
+        with mock.patch.multiple(ba, openai_client=None, anthropic_client=None, AI_API_KEY="k"):
+            self.assertEqual(ba._cliente_openai().max_retries, 0)
+            if anthropic:
+                self.assertEqual(ba._cliente_anthropic().max_retries, 0)
+
+    def test_it_waits_what_the_provider_asks_for(self):
+        busy = self.bad(429)
+        with mock.patch.object(ba.time, "sleep") as sleep:
+            self.ask([(*busy, {"Retry-After": "7"}), self.good()])
+            sleep.assert_called_once_with(7)
+        for headers in ({"Retry-After": "3600"}, {"x-should-retry": "false"}):
+            with self.subTest(headers=headers):
+                self.assert_explained([(*busy, headers)], "límite de peticiones", True)
+                self.assertEqual(len(self.sent), 1)
 
     def test_a_failure_after_a_paid_attempt_is_not_repeated_on_its_own(self):
         with self.assertRaisesRegex(ba.ErrorExplicado, "está fallando") as raised:
-            self.ask([self.good("nope"), self.bad(500)])
+            self.ask([self.good("nope"), *[self.bad(500)] * 4])
         self.assertTrue(raised.exception.detiene)
         self.assertFalse(raised.exception.temporal)
+
+    def test_half_an_emoji_does_not_break_what_comes_next(self):
+        broken = '{"ok": true, "html_corregido": "<p>Hola \\ud83d \\ud83d\\ude00</p>", "nota": ""}'
+        self.assertEqual(self.ask([self.good(broken)])["html_corregido"], "<p>Hola  \U0001f600</p>")
 
     def test_cached_tokens_are_counted_apart(self):
         usage = {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
@@ -175,6 +218,7 @@ class OpenAITests(ProviderTestCase):
         self.ask([(200, model)], call=ba.comprobar_modelo)
         self.assertEqual(self.sent, ["/v1/models/gpt-5.4"])
         self.assert_explained([self.bad(404)], "OPENAI_MODEL", True, call=ba.comprobar_modelo)
+        self.assert_explained([httpx.ReadTimeout("x")] * 4, "^OpenAI no responde", True, call=ba.comprobar_modelo)
 
 
 @unittest.skipUnless(anthropic, "anthropic is not installed")
@@ -186,10 +230,17 @@ class AnthropicTests(ProviderTestCase):
         http = anthropic_http.Client(transport=anthropic_http.MockTransport(server))
         return {"anthropic_client": anthropic.Anthropic(api_key="sk-ant-test", http_client=http, max_retries=0)}
 
-    def respond(self, status, body):
-        if isinstance(body, str):
-            return anthropic_http.Response(status, text=body, headers={"content-type": "text/event-stream"})
-        return anthropic_http.Response(status, json=body)
+    def respond(self, status, body, cut=False):
+        if isinstance(body, dict):
+            return anthropic_http.Response(status, json=body)
+
+        class Stream(anthropic_http.SyncByteStream):
+            def __iter__(self):
+                yield body.encode()
+                if cut:
+                    raise anthropic_http.ReadError("cut")
+
+        return anthropic_http.Response(status, stream=Stream(), headers={"content-type": "text/event-stream"})
 
     def good(self, content=None, stop="end_turn"):
         content = json.dumps(ANSWER) if content is None else content
@@ -207,8 +258,12 @@ class AnthropicTests(ProviderTestCase):
         ]
         return 200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
 
-    def bad(self, status, kind, message):
+    def bad(self, status, kind, message="x"):
         return status, {"type": "error", "error": {"type": kind, "message": message}, "request_id": "r"}
+
+    def error_event(self, kind, after=""):
+        """An error once the answer is open: the status was already a 200."""
+        return 200, after + f"event: error\ndata: {json.dumps(self.bad(200, kind)[1])}\n\n"
 
     def test_request_and_answer(self):
         self.assertEqual(self.ask([self.good()]), ANSWER)
@@ -224,10 +279,19 @@ class AnthropicTests(ProviderTestCase):
         self.ask([self.good()], AI_EFFORT="high")
         self.assertEqual(self.sent[0]["output_config"]["effort"], "high")
 
+    def test_a_model_without_effort_works_all_the_same(self):
+        rejected = self.bad(400, "invalid_request_error", "This model does not support the effort parameter.")
+        self.assertEqual(self.ask([rejected, self.good()], AI_EFFORT="high"), ANSWER)
+        self.assertNotIn("effort", self.sent[1]["output_config"])
+        too_long = self.bad(400, "invalid_request_error", "max_tokens: 4000 > 2000, which is the maximum")
+        self.assert_explained([too_long], r"no acepta la petición \(400\)", False)
+        self.assertEqual(len(self.sent), 1)
+
     def test_answers_that_cannot_be_used_are_asked_again_once(self):
-        for stop in ("max_tokens", "schema_enforcement_failed"):
-            with self.subTest(stop=stop):
-                self.assertEqual(self.ask([self.good('{"ok"', stop=stop), self.good()]), ANSWER)
+        cut_json = [self.good('{"ok"', stop=stop) for stop in ("max_tokens", "schema_enforcement_failed")]
+        for answer in (*cut_json, (200, ": nothing\n\n")):
+            with self.subTest(answer=answer[1][-120:]):
+                self.assertEqual(self.ask([answer, self.good()]), ANSWER)
                 self.assertEqual([s["max_tokens"] for s in self.sent], [4000, 32000])
 
     def test_refusal(self):
@@ -237,12 +301,27 @@ class AnthropicTests(ProviderTestCase):
         for answer, reason in (
             (self.bad(401, "authentication_error", "invalid x-api-key"), "ANTHROPIC_API_KEY"),
             (self.bad(400, "invalid_request_error", "Your credit balance is too low to access the API"), "saldo"),
+            (self.bad(400, "invalid_request_error", "You have reached your specified API usage limits."), "límite de gasto"),
+            (self.bad(429, "rate_limit_error", "You have reached your API usage limits: ..."), "límite de gasto"),
             (self.bad(404, "not_found_error", "model: x"), "ANTHROPIC_MODEL"),
-            (self.bad(429, "rate_limit_error", "x"), "límite de peticiones"),
-            (self.bad(529, "overloaded_error", "x"), "está fallando"),
         ):
-            with self.subTest(reason=reason):
+            with self.subTest(answer=answer):
                 self.assert_explained([answer], reason, True)
+                self.assertEqual(len(self.sent), 1)
+
+    def test_what_was_surely_not_billed_is_retried(self):
+        for refusal in (self.bad(429, "rate_limit_error"), self.bad(529, "overloaded_error"), self.bad(500, "api_error"),
+                        self.error_event("overloaded_error"), self.error_event("rate_limit_error"),
+                        anthropic_http.ConnectError("x")):
+            with self.subTest(refusal=refusal):
+                self.assert_retried(refusal)
+
+    def test_what_may_have_been_billed_is_not(self):
+        started = self.good()[1].split("event: content_block_stop")[0]
+        for failure in (self.error_event("overloaded_error", after=started), (200, started, True), self.bad(500, "timeout_error"),
+                        self.bad(504, "timeout_error"), anthropic_http.ReadTimeout("x")):
+            with self.subTest(failure=failure):
+                self.assert_maybe_billed(failure)
 
     def test_checking_the_model_spends_nothing(self):
         model = {"id": "claude-opus-5-6", "type": "model", "display_name": "x", "created_at": "2026-01-01T00:00:00Z"}

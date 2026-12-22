@@ -49,7 +49,7 @@ def _mapa_autores():
     except ValueError:
         mapa = None
     if isinstance(mapa, dict):
-        return mapa
+        return {str(web): str(autor) for web, autor in mapa.items() if autor}
     avisos.append("AUTHOR_MAP_JSON no es un objeto JSON válido: dejo el autor por defecto.")
     return {}
 
@@ -96,6 +96,9 @@ AI_MODEL = _texto(AI_VAR_MODELO, _modelo_de_serie)
 # cuenta. OPENAI_MAX_TOKENS es el nombre que tenía hasta la 1.1.
 AI_MAX_TOKENS = _entero("AI_MAX_TOKENS", _entero("OPENAI_MAX_TOKENS", 16000))
 AI_EFFORT = _texto("AI_EFFORT").lower()  # vacío: el que traiga el modelo
+ESFUERZOS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")  # cada modelo admite unos
+if AI_EFFORT and AI_EFFORT not in ESFUERZOS:
+    _mal.append(f"AI_EFFORT tiene que ser uno de estos: {', '.join(ESFUERZOS)}")
 AI_PRECIO = _tarifa()  # manda sobre la tabla de costes.py
 
 SERPER_API_KEY = _texto("SERPER_API_KEY")
@@ -122,6 +125,10 @@ for _secreto in (
 ):
     registrar_secreto(_secreto)
 
+if bool(TELEGRAM_BOT_TOKEN) != bool(TELEGRAM_CHAT_ID):
+    avisos.append("Con TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID a solas no puedo avisar: hacen falta los dos.")
+    TELEGRAM_BOT_TOKEN = TELEGRAM_CHAT_ID = ""
+
 
 def problemas():
     """Todo lo que impide trabajar, de una vez. Vacío si se puede empezar."""
@@ -130,7 +137,4 @@ def problemas():
         "NOTION_ARTICULOS_DB_ID": ARTICULOS_DB_ID,
         AI_VAR_CLAVE: AI_API_KEY,
     }
-    # Telegram es opcional, pero con una sola de las dos no funciona.
-    if TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID:
-        necesarias.update(TELEGRAM_BOT_TOKEN=TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID=TELEGRAM_CHAT_ID)
     return [f"Falta {nombre} en .env" for nombre, valor in necesarias.items() if not valor] + _mal

@@ -145,6 +145,8 @@ FILA = {
         "Enfoque": _texto("para quien nunca lo ha hecho"),
         "Cliente": {"type": "relation", "relation": [{"id": "cliente"}]},
         "Estado": {"type": "select", "select": {"name": notion.PENDIENTE}},
+        "Enlace al borrador": {"type": "url", "url": None},
+        "Nota": _texto(""),
     },
 }
 AJUSTES = {
