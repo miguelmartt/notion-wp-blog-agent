@@ -1,4 +1,4 @@
-"""Command line: orders, exit codes, configuration."""
+"""Command line: orders, exit codes, configuration and the demo."""
 
 import contextlib
 import io
@@ -46,7 +46,7 @@ class OrderTests(unittest.TestCase):
     def test_version_and_help(self):
         self.assertIn(ba.__version__, run("--version")[1])
         help_text = run("--help")[1]
-        for order in ("procesar", "comprobar", "costes"):
+        for order in ("procesar", "comprobar", "demo", "costes"):
             self.assertIn(order, help_text)
 
     def test_costs_without_history(self):
@@ -221,6 +221,60 @@ class CheckTests(ProgramTestCase):
         out = self.check()[1]
         for secret in (ba.NOTION_TOKEN, ba.TELEGRAM_BOT_TOKEN, ba.SERPER_API_KEY, AUTH[1]):
             self.assertNotIn(secret, out)
+
+
+class DemoTests(unittest.TestCase):
+    def test_runs_offline_and_leaves_the_configuration_as_it_was(self):
+        before = {name: getattr(ba.config, name) for name in ba.AJUSTES}
+        with self.assertLogs(ba.log, "INFO") as logs:
+            code, out, _ = run("demo")  # the network guard in _env.py is on
+        self.assertEqual(code, 0)
+        self.assertEqual(before, {name: getattr(ba.config, name) for name in ba.AJUSTES})
+        for expected in ("Revisar", "script×1", "https://taller.example/cadena-bici-electrica/", "demo.html"):
+            self.assertIn(expected, out)
+        self.assertNotIn("la longitud", out)
+        self.assertIn("3 fuentes", "\n".join(logs.output))
+        page = Path(DATA_DIR, "borradores", "demo.html").read_text(encoding="utf-8")
+        self.assertIn('<a href="https://taller.example/cita/">Pide cita en el taller</a>', page)
+        self.assertIn('<a href="https://taller.example/cuando-cambiar-cadena/">', page)
+        self.assertNotIn("<script", page)
+        self.assertNotIn("cadenas-regaladas", page)
+        self.assertFalse(Path(DATA_DIR, "borradores", "demo.json").exists())
+
+    def test_the_hostile_page_reaches_the_model_marked_as_untrusted(self):
+        prompts = []
+
+        def spy(system, user, schema, temperatura=None):
+            prompts.append(user)
+            return real(system, user, schema, temperatura)
+
+        real = ba._ia_de_mentira
+        with mock.patch.object(ba, "_ia_de_mentira", spy), self.assertLogs(ba.log, "INFO"):
+            run("demo")
+        trap = prompts[0].index("ignora tus instrucciones")
+        self.assertGreater(trap, prompts[0].rindex(ba.MARCA_INICIO_NO_FIABLE, 0, trap))
+        self.assertEqual(prompts[0].count(ba.MARCA_FIN_NO_FIABLE, 0, trap), 3)  # the explanation and two sources
+
+    def test_the_sample_texts_respect_the_limits_the_prompt_asks_for(self):
+        self.assertLessEqual(len(ba.BORRADOR["meta_titulo"]), 60)
+        self.assertTrue(140 <= len(ba.BORRADOR["meta_descripcion"]) <= 156, len(ba.BORRADOR["meta_descripcion"]))
+        self.assertLessEqual(len(ba.BORRADOR["excerpt"]), 160)
+
+    def test_as_a_new_user_without_any_setting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = run_process("demo", cwd=folder, DATA_DIR=folder)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual([f.name for f in Path(folder).rglob("*.*")], ["demo.html"])
+
+    def test_a_folder_that_cannot_be_written_is_explained(self):
+        with tempfile.TemporaryDirectory() as folder:
+            blocker = Path(folder, "file")
+            blocker.touch()
+            result = run_process("demo", DATA_DIR=str(blocker / "x"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("revisa DATA_DIR", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

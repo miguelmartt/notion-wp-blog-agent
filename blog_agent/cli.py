@@ -10,6 +10,7 @@ from .secretos import redactar_secretos
 _ORDENES = """órdenes:
   procesar    genera los artículos pendientes (es lo que hace si no dices nada)
   comprobar   revisa la configuración y las conexiones, sin gastar ni escribir nada
+  demo        enseña el resultado con datos de ejemplo: sin credenciales y sin red
   costes      lo gastado en IA, por mes y cliente
 
 código de salida: 0 si todo ha ido bien, 1 si algo ha fallado, 2 si falta configuración"""
@@ -29,7 +30,7 @@ def _parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
-        "orden", nargs="?", default="procesar", choices=["procesar", "comprobar", "costes"],
+        "orden", nargs="?", default="procesar", choices=["procesar", "comprobar", "demo", "costes"],
         metavar="orden", help="qué hacer (abajo)",
     )
     parser.add_argument("--articulo", metavar="ENLACE", help="procesa solo ese artículo: su enlace de Notion o su id")
@@ -52,6 +53,11 @@ def main(argv=None):
         print(costes.resumen())
         return 0
     try:
+        if args.orden == "demo":
+            from . import demo
+
+            demo.ejecutar()
+            return 0
         if args.orden == "comprobar":
             from . import comprobar
 
