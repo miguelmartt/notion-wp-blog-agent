@@ -9,6 +9,7 @@ from .secretos import redactar_secretos
 
 _ORDENES = """órdenes:
   procesar    genera los artículos pendientes (es lo que hace si no dices nada)
+  comprobar   revisa la configuración y las conexiones, sin gastar ni escribir nada
   costes      lo gastado en IA, por mes y cliente
 
 código de salida: 0 si todo ha ido bien, 1 si algo ha fallado, 2 si falta configuración"""
@@ -28,7 +29,7 @@ def _parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
-        "orden", nargs="?", default="procesar", choices=["procesar", "costes"],
+        "orden", nargs="?", default="procesar", choices=["procesar", "comprobar", "costes"],
         metavar="orden", help="qué hacer (abajo)",
     )
     parser.add_argument("--articulo", metavar="ENLACE", help="procesa solo ese artículo: su enlace de Notion o su id")
@@ -51,9 +52,14 @@ def main(argv=None):
         print(costes.resumen())
         return 0
     try:
+        if args.orden == "comprobar":
+            from . import comprobar
+
+            return 0 if comprobar.ejecutar() else 1
         from . import flujo
 
         return 0 if flujo.procesar(args.articulo, args.limite, args.regenerar) else 1
     except ErrorConfiguracion as e:
         print(redactar_secretos(e), file=sys.stderr)
+        print("Para revisarlo todo: python blog_automation.py comprobar", file=sys.stderr)
         return 2
