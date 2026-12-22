@@ -56,6 +56,15 @@ class DryRunTests(ProgramTestCase):
         self.run_program()
         self.assertEqual(self.net.drafts()[0]["sent"]["title"], "Nuevo")
 
+    def test_an_older_draft_on_disk_does_not_pass_for_the_work_of_a_dead_run(self):
+        self.run_program("--dry-run")
+        self.net.add_row(keyword="otra cosa")
+        with mock.patch.object(ba, "generar_borrador", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_program()
+        self.net.rows["page-1"]["last_edited_time"] = self.net._stamp(3)
+        self.assertEqual(self.run_program(), 0)
+        self.assertEqual(self.net.status(), "Revisar")  # it would be paid for again every two hours
+
     def test_a_simulated_article_does_not_use_up_the_quota(self):
         self.net.clients["client-1"]["Cupo/mes"]["number"] = 1
         self.run_program("--dry-run")
@@ -159,10 +168,12 @@ class NotionTests(ProgramTestCase):
         self.assertEqual(len(self.net.ai_requests), 2)
         self.assertEqual(self.saved(), {})
 
-    def test_a_draft_already_in_wordpress_is_not_repeated_even_if_the_assignment_changed(self):
-        with mock.patch.object(ba, "_informar", side_effect=ba.ErrorExplicado("Notion no responde", temporal=True)):
-            self.assertEqual(self.run_program(), 1)
+    def test_a_draft_already_in_wordpress_is_reported_even_if_everything_else_has_changed(self):
+        self.net.break_("PATCH", "/pages/page-1", Response(200, {}), *[503] * 4)
+        self.assertEqual(self.run_program(), 1)
+        self.assertIn(f"post={self.net.drafts()[0]['id']}", self.net.note())  # at least, where it is
         self.net.add_row(keyword="otra cosa")
+        self.net.clients["client-1"]["Cupo/mes"]["number"] = 0
         self.assertEqual(self.run_program(), 0)
         self.assertEqual(self.net.status(), "Generado")
         self.assertEqual(len(self.net.drafts()), 1)
@@ -175,6 +186,17 @@ class NotionTests(ProgramTestCase):
         self.assertIn("se cortó a mitad", self.net.note())
         self.assertEqual(self.net.status("recent"), "En curso")
         self.assertEqual(len(self.net.telegram), 1)
+
+    def test_a_row_that_cannot_be_written_warns_once_a_day(self):
+        for quota in (10, 0):  # one is going to be generated and the other one set aside
+            with self.subTest(quota=quota):
+                self.setUp()
+                self.net.clients["client-1"]["Cupo/mes"]["number"] = quota
+                self.net.break_("PATCH", "/pages/", *[Response(403, {})] * 99)
+                for _ in range(3):
+                    self.run_program()
+                self.assertEqual(len(self.net.telegram), 1)
+                self.assertEqual(self.net.ai_requests, [])
 
     def test_a_blip_reading_the_queue_is_retried(self):
         self.net.break_("POST", "/databases/", 502, requests.ConnectionError("reset"))
@@ -192,6 +214,44 @@ class NotionTests(ProgramTestCase):
         self.net.break_("POST", "/databases/", *[401] * 4)
         self.assertEqual(self.run_program(), 1)
         self.assertIn("NOTION_TOKEN", self.net.telegram[0])
+
+
+class QueueTests(ProgramTestCase):
+    """An article that keeps failing does not keep the others waiting."""
+
+    def test_the_one_that_has_just_failed_goes_last(self):
+        self.net.add_row(edited=1)
+        self.net.add_row("cursed", keyword="cursed", edited=5)
+        real = self.net.ai
+
+        def ai(**request):
+            if "cursed" in str(request["messages"]):
+                raise ba.ErrorExplicado("x", detiene=True, temporal=True)
+            return real(**request)
+
+        with mock.patch.object(self.net, "ai", ai):
+            self.run_program()
+            self.assertEqual(self.net.status(), "Pendiente")
+            self.run_program()
+        self.assertEqual([self.net.status(p) for p in ("page-1", "cursed")], ["Generado", "Pendiente"])
+
+    def test_the_limit_counts_what_is_paid_and_not_every_attempt(self):
+        self.net.add_row("first", edited=5)
+        self.net.add_row("third", created=-1)
+        self.net.break_("GET", "/wp/v2/posts", *[503] * 4)  # down only for the first one
+        self.assertEqual(self.run_program("--limite", "1"), 1)
+        statuses = [self.net.status(p) for p in ("first", "page-1", "third")]
+        self.assertEqual(statuses, ["Pendiente", "Generado", "Pendiente"])
+        self.net.break_("POST", "/wp/v2/posts", 503)
+        self.run_program("--limite", "1")
+        self.assertEqual(len(self.net.ai_requests), 4)  # paid, although it could not be uploaded
+
+    def test_trying_by_hand_a_row_set_aside_does_not_put_it_in_the_queue(self):
+        self.net.add_row(status="Revisar")
+        self.net.draft = ba.ErrorExplicado("OpenAI está fallando ahora (503)", detiene=True, temporal=True)
+        self.assertEqual(self.run_program("--articulo", "page-1"), 1)
+        self.assertEqual(self.net.status(), "Revisar")
+        self.assertIn("ponlo en Pendiente", self.net.note())
 
 
 class AiFailureTests(ProgramTestCase):

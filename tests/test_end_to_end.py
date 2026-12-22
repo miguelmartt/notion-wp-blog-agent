@@ -3,6 +3,7 @@
 import unittest
 from unittest import mock
 
+import requests
 from _doubles import BODY, DRAFT, SITE, ProgramTestCase, text
 
 from _env import OPENAI_KEY, TELEGRAM_TOKEN, ba
@@ -70,12 +71,13 @@ class ArticleTests(ProgramTestCase):
         self.assertEqual(len(paid), 3)  # one search, writer and editor
         self.assertLess(first_update, min(paid))
 
-    def test_articles_are_processed_oldest_first_and_the_limit_is_respected(self):
-        self.net.add_row("page-old", created=50)
-        self.net.add_row("page-older", created=90)
+    def test_the_row_untouched_for_longest_goes_first_and_the_limit_is_respected(self):
+        self.net.add_row("old", created=50)  # a tie with page-1: Notion only gives the minute
+        self.net.add_row("older", created=90)
+        self.net.add_row("waiting", created=40, edited=40)
         self.run_program("--limite", "2")
-        self.assertEqual([page for page, status in self.net.history if status == "En curso"], ["page-older", "page-old"])
-        self.assertEqual(self.net.status("page-1"), "Pendiente")
+        self.assertEqual([page for page, status in self.net.history if status == "En curso"], ["waiting", "older"])
+        self.assertEqual([self.net.status(page) for page in ("page-1", "old")], ["Pendiente"] * 2)
 
     def test_one_article_by_link(self):
         page = "0123456789abcdef0123456789abcdef"
@@ -158,6 +160,24 @@ class BeforeSpendingTests(ProgramTestCase):
         self.assertEqual(self.net.history, [("page-1", "Revisar")])
         self.assertIn("contraseña de aplicación", self.net.note())
         self.assert_nothing_spent()
+
+    def test_a_bad_certificate_is_explained(self):
+        self.net.break_("GET", "/wp/v2/posts", requests.exceptions.SSLError("[SSL: CERTIFICATE_VERIFY_FAILED]"))
+        self.assertEqual(self.run_program(), 1)
+        self.assertEqual(self.net.status(), "Revisar")
+        self.assertIn("El certificado https de client.example no es válido", self.net.note())
+        self.assert_nothing_spent()
+
+    def test_a_missing_column_stops_the_run_with_one_alert_a_day(self):
+        for column in ("Nota", "Enlace al borrador"):  # they are not needed until the end
+            with self.subTest(column=column):
+                self.setUp()
+                del self.net.rows["page-1"]["properties"][column]
+                for _ in range(3):
+                    self.assertEqual(self.run_program(), 1)
+                (alert,) = self.net.telegram
+                self.assertIn(f"Falta la propiedad «{column}»", alert)
+                self.assert_nothing_spent()
 
     def test_a_site_that_is_down_leaves_the_article_in_the_queue(self):
         self.net.break_("GET", "/wp/v2/posts", *[503] * 9)
@@ -329,6 +349,23 @@ class QualityTests(ProgramTestCase):
         prompt = self.net.ai_requests[0]["messages"][1]["content"]
         self.assertIn("## Tono\nDetalles\n  - Frases cortas\nsí | tuteo\n", prompt)
         self.assertNotIn("No es la guía", prompt)
+
+    def test_a_part_of_the_guide_that_is_not_shared_is_skipped(self):
+        synced = {"id": "synced", "type": "synced_block", "synced_block": {}, "has_children": True}
+        self.net.blocks["client-1"].append(synced)
+        self.net.break_("GET", "/blocks/synced/", 404)
+        self.assertEqual(self.run_program(), 0)
+        self.assertEqual(self.net.status(), "Generado")
+        self.assertIn("Sigo sin una parte de la guía de estilo", self.log)
+
+    def test_the_angle_is_optional(self):
+        for column in (None, {"type": "select", "select": {"name": "práctico"}}):  # 1.1 carried on without it
+            with self.subTest(column=column):
+                self.setUp()
+                self.net.rows["page-1"]["properties"]["Enfoque"] = column
+                self.assertEqual(self.run_program(), 0)
+                self.assertEqual(self.net.status(), "Generado")
+                self.assertIn("Escribo sin enfoque", self.log)
 
 
 if __name__ == "__main__":
