@@ -26,7 +26,7 @@ DESCARGA_MAX_REDIRECCIONES = 3
 DESCARGA_USER_AGENT = "Mozilla/5.0 (compatible; research-fetcher/1.0)"
 # Con menos texto que esto no es una fuente: página vacía, aviso de cookies, solo JavaScript...
 MIN_CARACTERES_FUENTE = 300
-# Las que usan las webs. Python trae otras, como punycode, que con una página grande no acaban nunca.
+# Las que usan las webs. Python trae otras, como punycode, que con una página grande tardan minutos.
 _CODIFICACIONES = re.compile(
     "utf-8|utf-16.*|ascii|iso8859-.*|cp125.|cp866|koi8-.|mac-roman|gb.*|big5|shift_jis|euc_..|iso2022_jp"
 )
