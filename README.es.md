@@ -24,6 +24,8 @@ pip install -r requirements.txt
 python blog_automation.py demo
 ```
 
+Mejor con Python 3.10 o posterior. Con 3.9 funciona, pero `requests` y `urllib3` ya no publican arreglos de seguridad para esa versión.
+
 La demo ejecuta el programa de verdad con un artículo para un taller de bicis inventado. Solo son de ejemplo las respuestas de fuera: Notion, Google, la IA, WordPress y Telegram. Una de las webs que lee esconde instrucciones para la IA, y la de la demo pica a propósito. Esta es la nota que deja el agente en Notion:
 
 ```
